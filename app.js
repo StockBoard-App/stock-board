@@ -1,0 +1,1456 @@
+(function () {
+  var TOKEN_KEY = 'live_inventory_session_token';
+  var FILTERS_KEY = 'live_inventory_filters_v1';
+  var THEME_KEY = 'live_inventory_theme_v1';
+
+  function getApiUrl() {
+    return (window.APP_CONFIG && window.APP_CONFIG.apiUrl) ? String(window.APP_CONFIG.apiUrl).trim() : '';
+  }
+
+  function getCurrentTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function syncThemeButtons() {
+    var active = getCurrentTheme();
+    var btns = document.querySelectorAll('[data-theme-set]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-theme-set') === active));
+    }
+  }
+
+  function applyTheme(theme, persist) {
+    var resolved = theme === 'dark' ? 'dark' : 'light';
+    if (resolved === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, resolved);
+      } catch (e) {}
+    }
+    syncThemeButtons();
+  }
+
+  function switchTheme(theme, ev) {
+    var next = theme === 'dark' ? 'dark' : 'light';
+    if (next === getCurrentTheme()) return;
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (document.startViewTransition && !reduce) {
+      if (ev && ev.clientX != null) {
+        document.documentElement.style.setProperty('--wipe-x', ev.clientX + 'px');
+        document.documentElement.style.setProperty('--wipe-y', ev.clientY + 'px');
+      }
+      document.startViewTransition(function () { applyTheme(next, true); });
+    } else {
+      applyTheme(next, true);
+    }
+  }
+
+  function loadSavedFilters() {
+    try {
+      var raw = localStorage.getItem(FILTERS_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var savedFilters = loadSavedFilters() || {};
+
+  var state = {
+    token: localStorage.getItem(TOKEN_KEY) || '',
+    user: null,
+    freshness: null,
+    lastUpdated: '',
+    settings: null,
+    vehicles: [],
+    filterNewUsed: savedFilters.filterNewUsed || 'ALL',
+    filterMake: savedFilters.filterMake || '',
+    filterModel: savedFilters.filterModel || '',
+    sortBy: savedFilters.sortBy || 'price_asc',
+    searchQuery: savedFilters.searchQuery || '',
+    currentVehicleId: null,
+    refreshTimer: null,
+    estDebounce: null,
+    estReqSeq: 0,
+    activeRequests: 0,
+    pendingSoldPayload: null,
+    historyExpanded: false,
+    cachedHistory: [],
+    offline: !navigator.onLine
+  };
+
+  function saveFilters() {
+    try {
+      localStorage.setItem(FILTERS_KEY, JSON.stringify({
+        filterNewUsed: state.filterNewUsed,
+        filterMake: state.filterMake,
+        filterModel: state.filterModel,
+        sortBy: state.sortBy,
+        searchQuery: state.searchQuery
+      }));
+    } catch (e) {}
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtMoney(n) {
+    if (n === null || n === undefined || n === '') return '';
+    return '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  }
+
+  function fmtMoneyCents(n) {
+    if (n === null || n === undefined || n === '') return '';
+    return '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtCommaInt(n) {
+    var num = parseInt(String(n == null ? '0' : n).replace(/[^\d]/g, ''), 10);
+    if (isNaN(num)) num = 0;
+    return num.toLocaleString('en-US');
+  }
+
+  function parseMoneyInput(val) {
+    var digits = String(val == null ? '' : val).replace(/[^\d]/g, '');
+    if (!digits) return 0;
+    return parseInt(digits, 10) || 0;
+  }
+
+  function fmtTimeShort(iso) {
+    if (!iso) return 'Never';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return 'Never';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+
+  function getInitials(name) {
+    var parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+  }
+
+  function setOfflineState(isOffline) {
+    state.offline = Boolean(isOffline);
+    var banner = $('offline-banner');
+    if (banner) banner.classList.toggle('hidden', !state.offline);
+  }
+
+  function updateSpinner(delta, label) {
+    state.activeRequests = Math.max(0, state.activeRequests + delta);
+    var el = $('loading-spinner');
+    if (!el) return;
+    if (state.activeRequests > 0) {
+      if (label) $('loading-text').textContent = label;
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  }
+
+  function invokeApi(showSpinner, action, payload) {
+    var url = getApiUrl();
+    if (!url) {
+      return Promise.reject(new Error('API endpoint is not configured'));
+    }
+    if (!navigator.onLine) {
+      setOfflineState(true);
+      var offlineErr = new Error('No connection');
+      offlineErr.isNetwork = true;
+      return Promise.reject(offlineErr);
+    }
+
+    if (showSpinner) updateSpinner(1, 'Loading...');
+    var reqBody = Object.assign({ action: action, token: state.token }, payload || {});
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store'
+    }).then(function (resp) {
+      if (!resp.ok) {
+        throw new Error('Server error (' + resp.status + ')');
+      }
+      return resp.json();
+    }).then(function (data) {
+      if (showSpinner) updateSpinner(-1);
+      setOfflineState(false);
+      return data;
+    }).catch(function (err) {
+      if (showSpinner) updateSpinner(-1);
+      if (err && (err.name === 'TypeError' || !navigator.onLine)) {
+        setOfflineState(true);
+        var netErr = new Error('No connection');
+        netErr.isNetwork = true;
+        throw netErr;
+      }
+      throw err;
+    });
+  }
+
+  function callApi(action, payload) {
+    return invokeApi(true, action, payload);
+  }
+
+  function callApiQuiet(action, payload) {
+    return invokeApi(false, action, payload);
+  }
+
+  function showView(viewId) {
+    var views = ['view-login', 'view-search', 'view-detail', 'view-review', 'view-imports', 'view-admin'];
+    for (var i = 0; i < views.length; i++) {
+      $(views[i]).classList.toggle('hidden', views[i] !== viewId);
+    }
+  }
+
+  function closeAllSheets() {
+    $('sheet-backdrop').classList.add('hidden');
+    $('sheet-account').classList.add('hidden');
+    $('sheet-sort').classList.add('hidden');
+    $('sheet-confirm-sold').classList.add('hidden');
+  }
+
+  function openSheet(sheetId) {
+    closeAllSheets();
+    $('sheet-backdrop').classList.remove('hidden');
+    $(sheetId).classList.remove('hidden');
+  }
+
+  function renderFreshness() {
+    var f = state.freshness;
+    var banner = $('freshness-banner');
+    var textEl = $('freshness-text');
+    if (!f) {
+      textEl.textContent = 'Data status unavailable';
+      banner.classList.remove('stale');
+      return;
+    }
+    var latestIso = f.dms_at;
+    var candidates = [f.dms_at, f.vauto_new_at, f.vauto_used_at].filter(Boolean);
+    for (var i = 0; i < candidates.length; i++) {
+      if (!latestIso || Date.parse(candidates[i]) > Date.parse(latestIso)) {
+        latestIso = candidates[i];
+      }
+    }
+    var vautoTime = f.vauto_new_at || f.vauto_used_at;
+    if (f.vauto_new_at && f.vauto_used_at) {
+      vautoTime = Date.parse(f.vauto_new_at) >= Date.parse(f.vauto_used_at) ? f.vauto_new_at : f.vauto_used_at;
+    }
+    textEl.textContent = latestIso ? ('Updated ' + fmtTimeShort(latestIso)) : 'No imports yet';
+    banner.title = 'DMS: ' + fmtTime(f.dms_at) + ' | vAuto: ' + fmtTime(vautoTime);
+    banner.classList.toggle('stale', Boolean(f.dms_stale));
+  }
+
+  function isManagerOrAdmin() {
+    return state.user && (state.user.role === 'manager' || state.user.role === 'admin');
+  }
+
+  function showAlert(el, msg, isOk) {
+    el.textContent = msg;
+    el.classList.remove('hidden', 'alert-danger', 'alert-ok');
+    el.classList.add(isOk ? 'alert-ok' : 'alert-danger');
+  }
+
+  function renderSkeletonCards() {
+    var cards = [];
+    for (var i = 0; i < 5; i++) {
+      cards.push(
+        '<div class="skeleton-card">' +
+          '<div style="display:flex;justify-content:space-between;gap:12px;">' +
+            '<div style="flex:1;">' +
+              '<div class="skel-line" style="width:68%;height:16px;"></div>' +
+              '<div class="skel-line" style="width:45%;height:12px;margin-top:8px;"></div>' +
+            '</div>' +
+            '<div class="skel-line" style="width:74px;height:20px;"></div>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;margin-top:14px;">' +
+            '<div class="skel-line" style="width:62px;height:22px;"></div>' +
+            '<div class="skel-line" style="width:72px;height:22px;"></div>' +
+            '<div class="skel-line" style="width:58px;height:22px;"></div>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+    $('vehicle-list').innerHTML = cards.join('');
+  }
+
+  function renderOfflineCard(targetEl) {
+    if (!targetEl) return;
+    targetEl.innerHTML =
+      '<div class="card">' +
+        '<b>No connection</b>' +
+        '<div class="muted small-text" style="margin-top:4px;">Live inventory requires an active connection so prices and availability are never stale.</div>' +
+      '</div>';
+  }
+
+  function initLoginScreen(reasonMsg) {
+    closeAllSheets();
+    showView('view-login');
+    $('top-bar').classList.add('hidden');
+    $('freshness-wrap').classList.add('hidden');
+    $('bottom-nav').classList.add('hidden');
+    stopRefreshLoop();
+    var errEl = $('login-error');
+    if (reasonMsg) {
+      showAlert(errEl, reasonMsg, false);
+    } else {
+      errEl.classList.add('hidden');
+    }
+  }
+
+  function applyInventoryBundle(res) {
+    var onSearchView = !$('view-search').classList.contains('hidden');
+    var prevScrollY = onSearchView ? window.scrollY : 0;
+
+    state.user = res.user;
+    state.freshness = res.freshness;
+    state.lastUpdated = res.updatedAt || '';
+    state.settings = res.settings;
+    state.vehicles = res.vehicles || [];
+    if (state.settings && state.settings.sold_review_days != null) {
+      $('needs-review-heading').textContent = 'Needs Review (Sold \u2265 ' + state.settings.sold_review_days + ' Days, Still in DMS)';
+    }
+    renderFreshness();
+    syncFilterControlsFromState();
+    updateFilterDropdowns();
+    renderSearchList();
+
+    if (onSearchView && prevScrollY > 0) {
+      window.scrollTo(0, prevScrollY);
+    }
+  }
+
+  function onAuthSuccess(res) {
+    state.token = res.token;
+    state.user = res.user;
+    localStorage.setItem(TOKEN_KEY, state.token);
+    if (res.inventory) {
+      applyInventoryBundle(res.inventory);
+      enterAuthenticatedApp(true);
+    } else {
+      enterAuthenticatedApp(false);
+    }
+  }
+
+  function enterAuthenticatedApp(skipFetch) {
+    $('top-bar').classList.remove('hidden');
+    $('freshness-wrap').classList.remove('hidden');
+    $('user-avatar').textContent = getInitials(state.user.name || state.user.email);
+    var r = String(state.user.role || '');
+    $('user-role-pill').textContent = r ? (r.charAt(0).toUpperCase() + r.slice(1)) : '';
+    $('account-name').textContent = state.user.name || 'Team Member';
+    $('account-email').textContent = state.user.email || '';
+    $('account-role-badge').textContent = state.user.role || '';
+    $('bottom-nav').classList.toggle('hidden', !isManagerOrAdmin());
+    showView('view-search');
+    if (skipFetch) {
+      startRefreshLoop();
+      return;
+    }
+    renderSkeletonCards();
+    loadInventory(false).then(function () {
+      startRefreshLoop();
+    });
+  }
+
+  function logout(reasonMsg) {
+    closeAllSheets();
+    state.token = '';
+    state.user = null;
+    state.freshness = null;
+    state.lastUpdated = '';
+    state.settings = null;
+    state.vehicles = [];
+    localStorage.removeItem(TOKEN_KEY);
+    initLoginScreen(reasonMsg);
+  }
+
+  function isAuthError(res) {
+    return Boolean(res && !res.ok && String(res.error || '').indexOf('AUTH_REQUIRED') !== -1);
+  }
+
+  function handleAuthFailure(res) {
+    var msg = (res && res.error) ? String(res.error).replace(/^AUTH_REQUIRED:\s*/, '') : 'Session expired. Please sign in again.';
+    logout(msg);
+  }
+
+  function startRefreshLoop() {
+    stopRefreshLoop();
+    var sec = (state.settings && state.settings.refresh_interval_seconds) ? Number(state.settings.refresh_interval_seconds) : 60;
+    if (!sec || sec < 15) sec = 60;
+    state.refreshTimer = setInterval(function () {
+      if (!state.token) return;
+      callApiQuiet('checkUpdated').then(function (res) {
+        if (!res || !res.ok) {
+          if (isAuthError(res)) handleAuthFailure(res);
+          return;
+        }
+        if (res.updatedAt && res.updatedAt !== state.lastUpdated) {
+          loadInventory(true);
+        }
+      }).catch(function () {});
+    }, sec * 1000);
+  }
+
+  function stopRefreshLoop() {
+    if (state.refreshTimer) {
+      clearInterval(state.refreshTimer);
+      state.refreshTimer = null;
+    }
+  }
+
+  function loadInventory(silent) {
+    var caller = silent ? callApiQuiet : callApi;
+    return caller('getInventory').then(function (res) {
+      if (!res || !res.ok) {
+        if (isAuthError(res)) {
+          handleAuthFailure(res);
+        }
+        return;
+      }
+      applyInventoryBundle(res);
+    }).catch(function (err) {
+      if (err && err.isNetwork) {
+        if (!silent && state.vehicles.length === 0) {
+          renderOfflineCard($('vehicle-list'));
+        }
+        return;
+      }
+      if (!silent) alert(err.message);
+    });
+  }
+
+  function syncFilterControlsFromState() {
+    var filterBtns = $('filter-new-used').querySelectorAll('.seg-btn');
+    for (var i = 0; i < filterBtns.length; i++) {
+      filterBtns[i].classList.toggle('active', filterBtns[i].getAttribute('data-filter') === state.filterNewUsed);
+    }
+    $('search-input').value = state.searchQuery;
+    var sortOpts = $('sort-options-list').querySelectorAll('.sort-opt');
+    for (var s = 0; s < sortOpts.length; s++) {
+      sortOpts[s].classList.toggle('active', sortOpts[s].getAttribute('data-sort') === state.sortBy);
+    }
+    $('btn-open-sort').classList.toggle('active-sort', state.sortBy !== 'price_asc');
+  }
+
+  function updateFilterDropdowns() {
+    var baseVehicles = state.vehicles.filter(function (v) {
+      if (state.filterNewUsed === 'NEW' && v.new_used !== 'NEW') return false;
+      if (state.filterNewUsed === 'USED' && v.new_used !== 'USED') return false;
+      return true;
+    });
+
+    var makeCounts = {};
+    for (var i = 0; i < baseVehicles.length; i++) {
+      var mk = baseVehicles[i].make || 'Other';
+      makeCounts[mk] = (makeCounts[mk] || 0) + 1;
+    }
+
+    var makes = Object.keys(makeCounts).sort(function (a, b) {
+      if (a === 'Other') return 1;
+      if (b === 'Other') return -1;
+      return a.localeCompare(b);
+    });
+
+    if (state.filterMake && !makeCounts[state.filterMake]) {
+      state.filterMake = '';
+      state.filterModel = '';
+      saveFilters();
+    }
+
+    var makeSel = $('filter-make');
+    makeSel.innerHTML = '<option value="">All makes</option>' + makes.map(function (mk) {
+      return '<option value="' + escapeHtml(mk) + '">' + escapeHtml(mk) + ' (' + makeCounts[mk] + ')</option>';
+    }).join('');
+    makeSel.value = state.filterMake;
+
+    var effectiveMake = state.filterMake || (makes.length === 1 ? makes[0] : '');
+    var modelSel = $('filter-model');
+
+    if (!effectiveMake) {
+      state.filterModel = '';
+      modelSel.innerHTML = '<option value="">All models</option>';
+      modelSel.value = '';
+      modelSel.disabled = true;
+      return;
+    }
+
+    var modelCounts = {};
+    for (var j = 0; j < baseVehicles.length; j++) {
+      var mv = baseVehicles[j];
+      if ((mv.make || 'Other') !== effectiveMake) continue;
+      var md = mv.model || 'Other';
+      modelCounts[md] = (modelCounts[md] || 0) + 1;
+    }
+    var models = Object.keys(modelCounts).sort(function (a, b) { return a.localeCompare(b); });
+
+    if (state.filterModel && !modelCounts[state.filterModel]) {
+      state.filterModel = '';
+      saveFilters();
+    }
+
+    modelSel.disabled = false;
+    modelSel.innerHTML = '<option value="">All models</option>' + models.map(function (md) {
+      return '<option value="' + escapeHtml(md) + '">' + escapeHtml(md) + ' (' + modelCounts[md] + ')</option>';
+    }).join('');
+    modelSel.value = state.filterModel;
+  }
+
+  function hasActiveFilters() {
+    return state.filterNewUsed !== 'ALL' || Boolean(state.filterMake) || Boolean(state.filterModel) || Boolean(state.searchQuery.trim());
+  }
+
+  function filterAndSortLocal() {
+    var tokens = state.searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    var out = state.vehicles.filter(function (v) {
+      if (state.filterNewUsed !== 'ALL' && v.new_used !== state.filterNewUsed) return false;
+      if (state.filterMake && (v.make || 'Other') !== state.filterMake) return false;
+      if (state.filterModel && (v.model || 'Other') !== state.filterModel) return false;
+      if (tokens.length > 0) {
+        var hay = [v.make, v.model, v.trim, v.stock_no, v.vin, v.vin_last6, v.title, v.dms_description, v.color, v.year].join(' ').toLowerCase();
+        for (var i = 0; i < tokens.length; i++) {
+          if (hay.indexOf(tokens[i]) === -1) return false;
+        }
+      }
+      return true;
+    });
+
+    out.sort(function (a, b) {
+      var hasPriceA = a.selling_price !== null && a.selling_price !== undefined && Number(a.selling_price) > 0;
+      var hasPriceB = b.selling_price !== null && b.selling_price !== undefined && Number(b.selling_price) > 0;
+      var pA = hasPriceA ? Number(a.selling_price) : 0;
+      var pB = hasPriceB ? Number(b.selling_price) : 0;
+
+      if (state.sortBy === 'price_asc') {
+        if (!hasPriceA && !hasPriceB) return 0;
+        if (!hasPriceA) return 1;
+        if (!hasPriceB) return -1;
+        return pA - pB;
+      }
+      if (state.sortBy === 'price_desc') {
+        if (!hasPriceA && !hasPriceB) return 0;
+        if (!hasPriceA) return 1;
+        if (!hasPriceB) return -1;
+        return pB - pA;
+      }
+      if (state.sortBy === 'year_desc') return (b.year || 0) - (a.year || 0);
+      if (state.sortBy === 'year_asc') return (a.year || 1e9) - (b.year || 1e9);
+      if (state.sortBy === 'miles_asc') {
+        var mA = (a.miles == null) ? 1e9 : Number(a.miles);
+        var mB = (b.miles == null) ? 1e9 : Number(b.miles);
+        return mA - mB;
+      }
+      if (state.sortBy === 'age_desc') {
+        var ageDescA = (a.age_days == null) ? -1 : Number(a.age_days);
+        var ageDescB = (b.age_days == null) ? -1 : Number(b.age_days);
+        return ageDescB - ageDescA;
+      }
+      var ageAscA = (a.age_days == null) ? 1e9 : Number(a.age_days);
+      var ageAscB = (b.age_days == null) ? 1e9 : Number(b.age_days);
+      return ageAscA - ageAscB;
+    });
+    return out;
+  }
+
+  function badgeClass(tag) {
+    if (tag === 'Sold' || tag === 'Hidden' || tag === 'No stock #') return 'badge-danger';
+    if (tag === 'Pending') return 'badge-warn';
+    return '';
+  }
+
+  function getCardMainTitle(v) {
+    if (v.make && v.make !== 'Other' && v.model) {
+      return (v.year ? v.year + ' ' : '') + v.make + ' ' + v.model;
+    }
+    return v.title || v.dms_description || 'Vehicle';
+  }
+
+  function renderColorChip(colorText) {
+    var raw = String(colorText == null ? '' : colorText).trim();
+    if (!raw) return '';
+    var c = (window.CoreColorLookup && typeof window.CoreColorLookup.lookupColor === 'function')
+      ? window.CoreColorLookup.lookupColor(raw)
+      : null;
+    if (!c) return '<span class="chip">' + escapeHtml(raw) + '</span>';
+    var cls = 'chip chip-color' + (c.isLight ? ' chip-color--light' : '') + (c.isDark ? ' chip-color--dark' : '');
+    return '<span class="' + cls + '" style="background:' + c.hex + ';color:' + c.text + ';">' + escapeHtml(raw) + '</span>';
+  }
+
+  function renderSearchList() {
+    var items = filterAndSortLocal();
+    $('search-count').textContent = items.length + ' car' + (items.length === 1 ? '' : 's');
+    $('btn-clear-filters').classList.toggle('hidden', !hasActiveFilters());
+    var wrap = $('vehicle-list');
+    if (items.length === 0) {
+      wrap.innerHTML = '<div class="card muted">No matching vehicles found.</div>';
+      return;
+    }
+
+    var html = [];
+    for (var i = 0; i < items.length; i++) {
+      var v = items[i];
+      var isNew = v.new_used === 'NEW';
+      var priceHtml = v.price_pending
+        ? '<div class="vc-price pending">Price pending</div>'
+        : '<div class="vc-price">' + fmtMoney(v.selling_price) + '</div>';
+
+      var newSub = '';
+      if (isNew && !v.price_pending) {
+        newSub = '<div class="vc-sub">MSRP ' + fmtMoney(v.msrp) + (v.rebate ? ' • Rebate ' + fmtMoney(v.rebate) : '') + '</div>';
+      }
+
+      var statusBadges = (v.tags || []).map(function (t) {
+        return '<span class="badge-pill ' + badgeClass(t) + '">' + escapeHtml(t) + '</span>';
+      }).join('');
+
+      var ageLabel = v.age_days != null ? (v.age_days + ' ' + (Number(v.age_days) === 1 ? 'day' : 'days')) : 'Age N/A';
+
+      html.push(
+        '<div class="vehicle-card" data-id="' + escapeHtml(v.id) + '">' +
+          '<div class="vc-top">' +
+            '<div class="vc-head-left">' +
+              '<div class="vc-title-row">' +
+                '<span class="vc-title">' + escapeHtml(getCardMainTitle(v)) + '</span>' +
+                '<span class="badge-pill ' + (isNew ? 'badge-new' : 'badge-used') + '">' + (isNew ? 'New' : 'Used') + '</span>' +
+                statusBadges +
+              '</div>' +
+              (v.trim ? '<div class="vc-trim">' + escapeHtml(v.trim) + '</div>' : '') +
+            '</div>' +
+            '<div class="vc-price-col">' +
+              priceHtml +
+              newSub +
+            '</div>' +
+          '</div>' +
+          '<div class="chip-row">' +
+            '<span class="chip mono">Stock <strong>' + escapeHtml(v.stock_no || '—') + '</strong></span>' +
+            '<span class="chip mono">' + (v.miles != null ? Number(v.miles).toLocaleString() + ' mi' : 'Mi N/A') + '</span>' +
+            renderColorChip(v.color) +
+            '<span class="chip mono">' + ageLabel + '</span>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+    wrap.innerHTML = html.join('');
+  }
+
+  function findLocalVehicle(id) {
+    var key = String(id || '').trim().toUpperCase();
+    for (var i = 0; i < state.vehicles.length; i++) {
+      var v = state.vehicles[i];
+      if (String(v.id || '').toUpperCase() === key || String(v.stock_no || '').toUpperCase() === key || String(v.vin || '').toUpperCase() === key) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  function renderHistoryItems(history) {
+    if (!history || history.length === 0) {
+      return '<div class="muted small-text" style="margin-top:8px;">No status changes recorded yet.</div>';
+    }
+    return '<div class="timeline">' + history.map(function (h) {
+      return '<div class="timeline-item">' +
+        '<span class="timeline-dot"></span>' +
+        '<div class="small-text"><b>' + escapeHtml(h.action) + '</b> • <span class="muted">' + escapeHtml(h.actor) + '</span></div>' +
+        '<div class="muted small-text">' + fmtTime(h.timestamp) + '</div>' +
+        (h.details ? '<div class="muted small-text" style="margin-top:2px;">' + escapeHtml(h.details) + '</div>' : '') +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function openVehicleDetail(id) {
+    state.currentVehicleId = id;
+    state.historyExpanded = false;
+    state.cachedHistory = [];
+    showView('view-detail');
+    window.scrollTo(0, 0);
+    var localVehicle = findLocalVehicle(id);
+
+    if (localVehicle) {
+      renderVehicleDetail(localVehicle, []);
+      if (isManagerOrAdmin()) {
+        callApiQuiet('getVehicleDetail', { id: id }).then(function (res) {
+          if (isAuthError(res)) { handleAuthFailure(res); return; }
+          if (!res || !res.ok || state.currentVehicleId !== id) return;
+          state.cachedHistory = res.history || [];
+          var histBody = $('detail-history-body');
+          if (histBody && state.historyExpanded) {
+            histBody.innerHTML = renderHistoryItems(state.cachedHistory);
+          }
+        }).catch(function () {});
+      }
+      return;
+    }
+
+    $('detail-content').innerHTML = '<div class="card"><div class="inline-spinner"><span class="spinner-dot"></span><span>Loading vehicle...</span></div></div>';
+    callApi('getVehicleDetail', { id: id }).then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) {
+        $('detail-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml((res && res.error) || 'Could not load vehicle') + '</div>';
+        return;
+      }
+      state.cachedHistory = res.history || [];
+      renderVehicleDetail(res.vehicle, state.cachedHistory);
+    }).catch(function (err) {
+      $('detail-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml(err.message) + '</div>';
+    });
+  }
+
+  function iconSvg(pathD) {
+    return '<svg class="spec-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + pathD + '</svg>';
+  }
+
+  function submitManagerStatus(v, nextStatus, nextOverride, note) {
+    callApi('updateVehicleStatus', {
+      payload: {
+        stock_no: v.stock_no,
+        vin: v.vin,
+        status: nextStatus,
+        visibility_override: nextOverride,
+        note: note
+      }
+    }).then(function (r) {
+      if (isAuthError(r)) { handleAuthFailure(r); return; }
+      var msgEl = $('mgr-status-msg');
+      if (!r || !r.ok) {
+        if (msgEl) showAlert(msgEl, (r && r.error) || 'Update failed', false);
+        return;
+      }
+      if (msgEl) showAlert(msgEl, 'Status saved: ' + nextStatus + (nextOverride ? ' (' + nextOverride + ')' : ''), true);
+      loadInventory(true).then(function () {
+        openVehicleDetail(v.id);
+      });
+    }).catch(function (err) {
+      var msgEl = $('mgr-status-msg');
+      if (msgEl) showAlert(msgEl, err.message, false);
+    });
+  }
+
+  function renderVehicleDetail(v) {
+    var defaultDowns = (state.settings && Array.isArray(state.settings.default_down_payments) && state.settings.default_down_payments.length === 3)
+      ? state.settings.default_down_payments
+      : [0, 0, 0];
+    var isNew = v.new_used === 'NEW';
+    var mainTitle = getCardMainTitle(v);
+    var statusBadges = (v.tags || []).map(function (t) {
+      return '<span class="badge-pill ' + badgeClass(t) + '">' + escapeHtml(t) + '</span>';
+    }).join('');
+
+    var priceBlock = v.price_pending
+      ? '<div class="stat-tile"><div class="stat-label">' + (isNew ? 'Dealer Discounted' : 'Price') + '</div><div><span class="vc-price pending">Price pending</span></div></div>'
+      : '<div class="stat-tile">' +
+          '<div class="stat-label">' + (isNew ? 'Dealer Discounted' : 'Price') + '</div>' +
+          '<div class="stat-num">' + fmtMoney(v.selling_price) + '</div>' +
+          (isNew ? '<div class="stat-sub">MSRP ' + fmtMoney(v.msrp) + ' • Rebate ' + fmtMoney(v.rebate || 0) + '</div>' : '') +
+        '</div>';
+
+    var costCard = '';
+    if (isManagerOrAdmin() && v.cost !== undefined) {
+      costCard =
+        '<div class="manager-cost-card">' +
+          '<div class="lock-header">' +
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' +
+            '<span>Manager only</span>' +
+          '</div>' +
+          '<div class="cost-grid">' +
+            '<div><div class="spec-label">DMS Cost</div><div class="cost-val">' + fmtMoney(v.cost) + '</div></div>' +
+            (isNew && v.invoice != null ? '<div><div class="spec-label">vAuto Invoice</div><div class="cost-val">' + fmtMoney(v.invoice) + '</div></div>' : '') +
+          '</div>' +
+        '</div>';
+    }
+
+    var currentStatus = String(v.status || 'AVAILABLE').toUpperCase();
+    var currentOverride = String(v.visibility_override || '').toUpperCase();
+    var mgrControls = '';
+    if (isManagerOrAdmin()) {
+      mgrControls =
+        '<div class="card" style="margin-top:14px;">' +
+          '<h3 class="section-subtitle">Manager Controls</h3>' +
+          '<div class="segmented mgr-seg">' +
+            '<button type="button" class="seg-btn mgr-status-btn ' + (currentStatus === 'AVAILABLE' ? 'selected-avail' : '') + '" data-status="AVAILABLE">Available</button>' +
+            '<button type="button" class="seg-btn mgr-status-btn ' + (currentStatus === 'PENDING' ? 'selected-pending' : '') + '" data-status="PENDING">Pending</button>' +
+            '<button type="button" class="seg-btn mgr-status-btn ' + (currentStatus === 'SOLD' ? 'selected-sold' : '') + '" data-status="SOLD">Sold</button>' +
+          '</div>' +
+          '<input id="mgr-note" class="input" style="margin-top:10px;" placeholder="Optional status note" value="' + escapeHtml(v.status_note || '') + '">' +
+          '<div class="mgr-secondary-row">' +
+            '<button type="button" class="text-action-btn mgr-ovr-btn ' + (currentOverride === 'HIDE' ? 'active-override' : '') + '" data-override="HIDE">Force hide</button>' +
+            '<button type="button" class="text-action-btn mgr-ovr-btn ' + (!currentOverride ? 'active-override' : '') + '" data-override="">Auto visibility</button>' +
+          '</div>' +
+          '<div id="mgr-status-msg" class="alert hidden"></div>' +
+        '</div>';
+    }
+
+    var estSection = '';
+    if (v.price_pending) {
+      estSection = '<div class="card" style="margin-top:14px;"><h3 class="section-subtitle">Payment Estimator</h3><div class="alert alert-danger">Price pending — estimator unavailable until priced.</div></div>';
+    } else {
+      var zurichSub = 'Optional' + ((state.settings && state.settings.zurich_price != null) ? (' • ' + fmtMoney(state.settings.zurich_price)) : '');
+      var zurichToggle = isNew
+        ? '<label class="switch-row">' +
+            '<div><div class="switch-title">Protection Package</div><div class="switch-sub">' + escapeHtml(zurichSub) + '</div></div>' +
+            '<span class="toggle-switch"><input id="est-zurich" type="checkbox"><span class="toggle-slider"></span></span>' +
+          '</label>'
+        : '';
+      estSection =
+        '<div class="card" style="margin-top:14px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+            '<h3 class="section-subtitle" style="margin:0;">Payment Estimator</h3>' +
+            '<span class="badge-pill">Estimate only</span>' +
+          '</div>' +
+          '<div class="spec-label">Down Payments</div>' +
+          '<div class="est-downs-grid">' +
+            '<div class="money-field"><span class="money-prefix">$</span><input id="est-down-0" class="input money-input est-in" type="text" inputmode="numeric" value="' + fmtCommaInt(defaultDowns[0]) + '"></div>' +
+            '<div class="money-field"><span class="money-prefix">$</span><input id="est-down-1" class="input money-input est-in" type="text" inputmode="numeric" value="' + fmtCommaInt(defaultDowns[1]) + '"></div>' +
+            '<div class="money-field"><span class="money-prefix">$</span><input id="est-down-2" class="input money-input est-in" type="text" inputmode="numeric" value="' + fmtCommaInt(defaultDowns[2]) + '"></div>' +
+          '</div>' +
+          '<div class="est-trade-grid">' +
+            '<div><label class="spec-label">Trade Value</label><div class="money-field" style="margin-top:4px;"><span class="money-prefix">$</span><input id="est-trade-val" class="input money-input est-in" type="text" inputmode="numeric" value="0"></div></div>' +
+            '<div><label class="spec-label">Trade Payoff</label><div class="money-field" style="margin-top:4px;"><span class="money-prefix">$</span><input id="est-trade-pay" class="input money-input est-in" type="text" inputmode="numeric" value="0"></div></div>' +
+          '</div>' +
+          zurichToggle +
+          '<div id="est-grid-wrap"><div class="inline-spinner"><span class="spinner-dot"></span><span>Calculating payments...</span></div></div>' +
+        '</div>';
+    }
+
+    var historySection = '';
+    if (isManagerOrAdmin()) {
+      historySection =
+        '<div class="card" style="margin-top:14px;">' +
+          '<button id="btn-toggle-history" type="button" class="history-toggle-btn">' +
+            '<span>Status History</span>' +
+            '<span id="history-toggle-label" class="small-text muted">Show history</span>' +
+          '</button>' +
+          '<div id="detail-history-body" class="hidden"></div>' +
+        '</div>';
+    }
+
+    $('detail-content').innerHTML =
+      '<div class="card">' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+          '<span class="badge-pill ' + (isNew ? 'badge-new' : 'badge-used') + '">' + (isNew ? 'New' : 'Used') + '</span>' +
+          statusBadges +
+        '</div>' +
+        '<div class="hero-title">' + escapeHtml(mainTitle) + '</div>' +
+        (v.trim ? '<div class="hero-trim">' + escapeHtml(v.trim) + '</div>' : '') +
+        priceBlock +
+        '<div class="kv-list">' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3L8 21"/><path d="M16 3l-2 18"/>') + '<span>Stock #</span></span><span class="kv-val mono">' + escapeHtml(v.stock_no || 'None') + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10"/><path d="M7 12h6"/>') + '<span>VIN (tap to copy)</span></span><button id="btn-copy-vin" type="button" class="vin-copy-btn" data-vin="' + escapeHtml(v.vin) + '"><span>' + escapeHtml(v.vin) + '</span><span id="vin-copied-msg" class="copied-pill hidden">Copied</span></button></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>') + '<span>Color</span></span><span class="kv-val">' + (v.color ? renderColorChip(v.color) : '—') + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>') + '<span>Body</span></span><span class="kv-val">' + escapeHtml(v.body || '—') + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>') + '<span>Miles</span></span><span class="kv-val mono">' + (v.miles != null ? Number(v.miles).toLocaleString() : '—') + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>') + '<span>Age</span></span><span class="kv-val mono">' + (v.age_days != null ? v.age_days + ' days' : '—') + '</span></div>' +
+        '</div>' +
+      '</div>' +
+      costCard +
+      mgrControls +
+      estSection +
+      historySection;
+
+    var copyBtn = $('btn-copy-vin');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', function () {
+        var vinText = this.getAttribute('data-vin');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(vinText).catch(function () {});
+        }
+        var msg = $('vin-copied-msg');
+        if (msg) {
+          msg.classList.remove('hidden');
+          setTimeout(function () { msg.classList.add('hidden'); }, 1500);
+        }
+      });
+    }
+
+    if (isManagerOrAdmin()) {
+      var stBtns = $('detail-content').querySelectorAll('.mgr-status-btn');
+      for (var i = 0; i < stBtns.length; i++) {
+        stBtns[i].addEventListener('click', function () {
+          var nextStatus = this.getAttribute('data-status');
+          var note = $('mgr-note').value;
+          if (nextStatus === 'SOLD') {
+            state.pendingSoldPayload = { vehicle: v, status: 'SOLD', override: '', note: note };
+            $('confirm-sold-desc').textContent = mainTitle + ' (Stock #' + (v.stock_no || '—') + ') will be hidden from sales immediately.';
+            openSheet('sheet-confirm-sold');
+            return;
+          }
+          submitManagerStatus(v, nextStatus, currentOverride, note);
+        });
+      }
+
+      var ovrBtns = $('detail-content').querySelectorAll('.mgr-ovr-btn');
+      for (var k = 0; k < ovrBtns.length; k++) {
+        ovrBtns[k].addEventListener('click', function () {
+          var nextOvr = this.getAttribute('data-override');
+          var note = $('mgr-note').value;
+          submitManagerStatus(v, currentStatus, nextOvr, note);
+        });
+      }
+
+      var histBtn = $('btn-toggle-history');
+      if (histBtn) {
+        histBtn.addEventListener('click', function () {
+          state.historyExpanded = !state.historyExpanded;
+          var bodyEl = $('detail-history-body');
+          var lblEl = $('history-toggle-label');
+          bodyEl.classList.toggle('hidden', !state.historyExpanded);
+          lblEl.textContent = state.historyExpanded ? 'Hide history' : 'Show history';
+          if (state.historyExpanded) {
+            bodyEl.innerHTML = state.cachedHistory.length > 0
+              ? renderHistoryItems(state.cachedHistory)
+              : '<div class="inline-spinner"><span class="spinner-dot"></span><span>Loading status history...</span></div>';
+          }
+        });
+      }
+    }
+
+    if (!v.price_pending) {
+      var moneyInputs = $('detail-content').querySelectorAll('.money-input');
+      for (var j = 0; j < moneyInputs.length; j++) {
+        moneyInputs[j].addEventListener('blur', function () {
+          this.value = fmtCommaInt(parseMoneyInput(this.value));
+        });
+        moneyInputs[j].addEventListener('input', function () { scheduleEstimate(v.id); });
+      }
+      var zEl = $('est-zurich');
+      if (zEl) {
+        zEl.addEventListener('change', function () { scheduleEstimate(v.id); });
+      }
+      fetchEstimate(v.id);
+    }
+  }
+
+  function scheduleEstimate(vehicleId) {
+    if (state.estDebounce) clearTimeout(state.estDebounce);
+    state.estDebounce = setTimeout(function () { fetchEstimate(vehicleId); }, 600);
+  }
+
+  function fetchEstimate(vehicleId) {
+    var d0 = parseMoneyInput($('est-down-0').value);
+    var d1 = parseMoneyInput($('est-down-1').value);
+    var d2 = parseMoneyInput($('est-down-2').value);
+    var tradeVal = parseMoneyInput($('est-trade-val').value);
+    var tradePay = parseMoneyInput($('est-trade-pay').value);
+    var zEl = $('est-zurich');
+    var zurich = zEl ? zEl.checked : false;
+
+    var reqSeq = ++state.estReqSeq;
+    var wrapEl = $('est-grid-wrap');
+    if (wrapEl) {
+      wrapEl.innerHTML = '<div class="inline-spinner"><span class="spinner-dot"></span><span>Calculating payments...</span></div>';
+    }
+
+    callApi('estimatePayment', {
+      id: vehicleId,
+      inputs: {
+        down_payments: [d0, d1, d2],
+        trade_value: tradeVal,
+        trade_payoff: tradePay,
+        zurich: zurich
+      }
+    }).then(function (res) {
+      if (reqSeq !== state.estReqSeq) return;
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      var wrap = $('est-grid-wrap');
+      if (!wrap) return;
+      if (!res || !res.ok) {
+        wrap.innerHTML = '<div class="alert alert-danger">' + escapeHtml((res && res.error) || 'Estimate failed') + '</div>';
+        return;
+      }
+      var est = res.estimate;
+      if (est.pricePending) {
+        wrap.innerHTML = '<div class="alert alert-danger">Price pending</div>';
+        return;
+      }
+
+      var terms = (est.terms && est.terms.length)
+        ? est.terms
+        : ((est.rows && est.rows[0] && est.rows[0].cells) ? est.rows[0].cells.map(function (c) { return c.term; }) : []);
+      var headerCols = '<th>Down</th>' + terms.map(function (t) {
+        return '<th>' + escapeHtml(t) + ' mo</th>';
+      }).join('');
+
+      var rowsHtml = est.rows.map(function (r) {
+        var cellsHtml = '';
+        if (r.paidInFull) {
+          cellsHtml = '<td colspan="' + terms.length + '" class="est-paid-cell"><span class="est-paid-badge">Paid in full</span></td>';
+        } else {
+          cellsHtml = r.cells.map(function (c) {
+            return '<td>' + escapeHtml(c.label) + '</td>';
+          }).join('');
+        }
+        return '<tr><td>' + fmtMoney(r.down) + '</td>' + cellsHtml + '</tr>';
+      }).join('');
+
+      wrap.innerHTML =
+        '<div class="est-table-wrap">' +
+          '<table class="est-table">' +
+            '<thead><tr>' + headerCols + '</tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        '<div class="otd-stat">' +
+          '<div class="otd-row"><span class="stat-label" style="margin:0;">Out the door (est.)</span><span class="otd-num">' + fmtMoneyCents(est.outTheDoor) + '</span></div>' +
+          '<div class="muted small-text" style="margin-top:4px;">Estimate only. Subject to credit approval &amp; final desking.</div>' +
+        '</div>';
+    }).catch(function (err) {
+      if (reqSeq !== state.estReqSeq) return;
+      var wrap = $('est-grid-wrap');
+      if (wrap) {
+        wrap.innerHTML = '<div class="alert alert-danger">' + escapeHtml(err.message) + '</div>';
+      }
+    });
+  }
+
+  function loadNeedsReview() {
+    $('vauto-not-in-dms-list').innerHTML = '<div class="card"><div class="inline-spinner"><span class="spinner-dot"></span><span>Loading...</span></div></div>';
+    callApi('getVautoNotInDms').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      var wrap = $('vauto-not-in-dms-list');
+      if (!res || !res.ok) {
+        wrap.innerHTML = '<div class="card alert alert-danger">' + escapeHtml((res && res.error) || 'Error') + '</div>';
+        return;
+      }
+      var list = res.items || [];
+      if (list.length === 0) {
+        wrap.innerHTML = '<div class="card muted">All vAuto vehicles are matched in DMS.</div>';
+        return;
+      }
+      wrap.innerHTML = list.map(function (item) {
+        var priceText = item.price_pending ? 'Price pending' : fmtMoney(item.selling_price);
+        return '<div class="card" style="margin-bottom:10px;">' +
+          '<div class="vc-top"><div class="vc-title">' + escapeHtml(item.title || 'Untitled') + '</div><span class="badge-pill badge-warn">' + escapeHtml(item.new_used) + ' • ' + escapeHtml(priceText) + '</span></div>' +
+          '<div class="chip-row"><span class="chip mono">Stock <strong>' + escapeHtml(item.stock_no || '—') + '</strong></span>' + renderColorChip(item.color) + (item.age != null ? '<span class="chip mono">' + item.age + 'd</span>' : '') + '</div>' +
+          '<div class="muted small-text mono" style="margin-top:6px;">VIN: ' + escapeHtml(item.vin) + '</div>' +
+        '</div>';
+      }).join('');
+    }).catch(function (err) {
+      $('vauto-not-in-dms-list').innerHTML = '<div class="card alert alert-danger">' + escapeHtml(err.message) + '</div>';
+    });
+
+    $('review-list').innerHTML = '<div class="card"><div class="inline-spinner"><span class="spinner-dot"></span><span>Loading...</span></div></div>';
+    callApi('getNeedsReview').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) {
+        $('review-list').innerHTML = '<div class="card alert alert-danger">' + escapeHtml((res && res.error) || 'Error') + '</div>';
+        return;
+      }
+      var items = res.items || [];
+      if (items.length === 0) {
+        $('review-list').innerHTML = '<div class="card muted">No Sold cars currently need review.</div>';
+        return;
+      }
+      $('review-list').innerHTML = items.map(function (item) {
+        return '<div class="card" style="margin-bottom:10px;cursor:pointer;" data-review-id="' + escapeHtml(item.stock_no || item.vin) + '">' +
+          '<div class="vc-top"><div class="vc-title">' + escapeHtml(item.title) + '</div><span class="badge-pill badge-danger">' + item.days_since_sold + 'd since Sold</span></div>' +
+          '<div class="chip-row"><span class="chip mono">Stock <strong>' + escapeHtml(item.stock_no) + '</strong></span><span class="chip">' + escapeHtml(item.sold_set_by) + '</span></div>' +
+          '<div class="muted small-text mono" style="margin-top:6px;">VIN: ' + escapeHtml(item.vin) + '</div>' +
+        '</div>';
+      }).join('');
+      var cards = $('review-list').querySelectorAll('[data-review-id]');
+      for (var i = 0; i < cards.length; i++) {
+        cards[i].addEventListener('click', function () {
+          openVehicleDetail(this.getAttribute('data-review-id'));
+        });
+      }
+    }).catch(function (err) {
+      $('review-list').innerHTML = '<div class="card alert alert-danger">' + escapeHtml(err.message) + '</div>';
+    });
+  }
+
+  function loadImportsView() {
+    callApi('getImports').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      var wrap = $('imports-table-wrap');
+      if (!res || !res.ok) {
+        wrap.innerHTML = '<div class="alert alert-danger">' + escapeHtml((res && res.error) || 'Error') + '</div>';
+        return;
+      }
+      var list = res.imports || [];
+      if (list.length === 0) {
+        wrap.innerHTML = '<div class="muted small-text">No imports recorded yet.</div>';
+        return;
+      }
+      wrap.innerHTML = list.map(function (r) {
+        var badge = r.result === 'SUCCESS' ? 'badge-ok' : (r.result === 'SKIPPED' ? 'badge-warn' : 'badge-danger');
+        return '<div class="setting-row small-text">' +
+          '<div style="display:flex;align-items:center;gap:6px;"><b>' + escapeHtml(r.source) + '</b><span class="badge-pill ' + badge + '">' + escapeHtml(r.result) + '</span><span class="muted mono">(' + r.rows + ' rows)</span></div>' +
+          '<div class="muted" style="margin-top:3px;">' + escapeHtml(r.file_name) + ' • ' + fmtTime(r.imported_at) + '</div>' +
+          (r.errors ? '<div style="color:var(--neg);margin-top:3px;">' + escapeHtml(r.errors) + '</div>' : '') +
+        '</div>';
+      }).join('');
+    }).catch(function (err) {
+      $('imports-table-wrap').innerHTML = '<div class="alert alert-danger">' + escapeHtml(err.message) + '</div>';
+    });
+  }
+
+  function loadAdminView() {
+    callApi('getSettings').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) return;
+      $('settings-editor').innerHTML = (res.settings || []).map(function (s) {
+        return '<div class="setting-row">' +
+          '<div class="spec-label" style="margin-bottom:4px;">' + escapeHtml(s.key) + ' — ' + escapeHtml(s.description) + '</div>' +
+          '<input class="input setting-input" data-key="' + escapeHtml(s.key) + '" value="' + escapeHtml(s.value) + '">' +
+        '</div>';
+      }).join('');
+    }).catch(function () {});
+
+    $('admin-add-user-box').classList.toggle('hidden', !state.user || state.user.role !== 'admin');
+    callApi('getUsers').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) return;
+      $('users-list').innerHTML = (res.users || []).map(function (u) {
+        var isInactive = u.active === false;
+        var isSelf = state.user && String(u.email || '').toLowerCase() === String(state.user.email || '').toLowerCase();
+        var deactBtn = (!isInactive && state.user && state.user.role === 'admin' && !isSelf)
+          ? '<button type="button" class="btn btn-danger deactivate-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Deactivate</button>'
+          : '';
+        return '<div class="user-row">' +
+          '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
+          '<div style="display:flex;gap:6px;flex-shrink:0;">' +
+            '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>' +
+            deactBtn +
+          '</div>' +
+        '</div>';
+      }).join('');
+      var btns = $('users-list').querySelectorAll('.reset-pin-btn');
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].addEventListener('click', function () {
+          var email = this.getAttribute('data-email');
+          var newPin = prompt('Enter new 6-digit PIN for ' + email + ':');
+          if (!newPin) return;
+          callApi('resetUserPin', { email: email, newPin: newPin }).then(function (r) {
+            if (isAuthError(r)) { handleAuthFailure(r); return; }
+            if (!r || !r.ok) showAlert($('users-status'), (r && r.error) || 'Reset failed', false);
+            else {
+              showAlert($('users-status'), 'PIN reset for ' + email, true);
+              loadAdminView();
+            }
+          }).catch(function (err) {
+            showAlert($('users-status'), err.message, false);
+          });
+        });
+      }
+      var deactBtns = $('users-list').querySelectorAll('.deactivate-user-btn');
+      for (var d = 0; d < deactBtns.length; d++) {
+        deactBtns[d].addEventListener('click', function () {
+          var email = this.getAttribute('data-email');
+          if (!confirm('Deactivate ' + email + '? Their active sessions will end immediately.')) return;
+          callApi('deactivateUser', { email: email }).then(function (r) {
+            if (isAuthError(r)) { handleAuthFailure(r); return; }
+            if (!r || !r.ok) showAlert($('users-status'), (r && r.error) || 'Deactivate failed', false);
+            else {
+              showAlert($('users-status'), 'Deactivated ' + email, true);
+              loadAdminView();
+            }
+          }).catch(function (err) {
+            showAlert($('users-status'), err.message, false);
+          });
+        });
+      }
+    }).catch(function () {});
+  }
+
+  // Wire UI events
+  $('btn-pin-login').addEventListener('click', function () {
+    var identifier = $('login-identifier-input').value.trim();
+    var pin = $('login-pin-input').value.trim();
+    var errEl = $('login-error');
+    errEl.classList.add('hidden');
+    if (!identifier) {
+      showAlert(errEl, 'Enter your email or name', false);
+      return;
+    }
+    callApi('login', { identifier: identifier, pin: pin }).then(function (res) {
+      if (!res || !res.ok) {
+        showAlert(errEl, (res && res.error) || 'Login failed', false);
+        return;
+      }
+      $('login-pin-input').value = '';
+      onAuthSuccess(res);
+    }).catch(function (err) {
+      showAlert(errEl, err.message, false);
+    });
+  });
+
+  syncThemeButtons();
+  document.addEventListener('click', function (ev) {
+    var tb = ev.target && ev.target.closest ? ev.target.closest('[data-theme-set]') : null;
+    if (tb) switchTheme(tb.getAttribute('data-theme-set'), ev);
+  });
+
+  $('btn-account').addEventListener('click', function () {
+    syncThemeButtons();
+    openSheet('sheet-account');
+  });
+  $('btn-close-account').addEventListener('click', closeAllSheets);
+  $('sheet-backdrop').addEventListener('click', closeAllSheets);
+  $('btn-logout').addEventListener('click', function () { logout(); });
+  $('btn-refresh').addEventListener('click', function () { loadInventory(false); });
+  $('btn-retry-connection').addEventListener('click', function () {
+    if (state.token) loadInventory(false);
+    else setOfflineState(!navigator.onLine);
+  });
+  $('btn-back-search').addEventListener('click', function () { showView('view-search'); });
+
+  $('btn-open-sort').addEventListener('click', function () { openSheet('sheet-sort'); });
+  var sortOptBtns = $('sort-options-list').querySelectorAll('.sort-opt');
+  for (var sIdx = 0; sIdx < sortOptBtns.length; sIdx++) {
+    sortOptBtns[sIdx].addEventListener('click', function () {
+      state.sortBy = this.getAttribute('data-sort');
+      saveFilters();
+      syncFilterControlsFromState();
+      closeAllSheets();
+      renderSearchList();
+    });
+  }
+
+  $('btn-confirm-sold-cancel').addEventListener('click', function () {
+    state.pendingSoldPayload = null;
+    closeAllSheets();
+  });
+  $('btn-confirm-sold-yes').addEventListener('click', function () {
+    var p = state.pendingSoldPayload;
+    state.pendingSoldPayload = null;
+    closeAllSheets();
+    if (p) {
+      submitManagerStatus(p.vehicle, p.status, p.override, p.note);
+    }
+  });
+
+  $('search-input').addEventListener('input', function () {
+    state.searchQuery = this.value;
+    saveFilters();
+    renderSearchList();
+  });
+
+  $('filter-make').addEventListener('change', function () {
+    state.filterMake = this.value;
+    state.filterModel = '';
+    saveFilters();
+    updateFilterDropdowns();
+    renderSearchList();
+  });
+
+  $('filter-model').addEventListener('change', function () {
+    state.filterModel = this.value;
+    saveFilters();
+    renderSearchList();
+  });
+
+  $('btn-clear-filters').addEventListener('click', function () {
+    state.filterNewUsed = 'ALL';
+    state.filterMake = '';
+    state.filterModel = '';
+    state.searchQuery = '';
+    saveFilters();
+    syncFilterControlsFromState();
+    updateFilterDropdowns();
+    renderSearchList();
+  });
+
+  var filterBtns = $('filter-new-used').querySelectorAll('.seg-btn');
+  for (var i = 0; i < filterBtns.length; i++) {
+    filterBtns[i].addEventListener('click', function () {
+      for (var k = 0; k < filterBtns.length; k++) filterBtns[k].classList.remove('active');
+      this.classList.add('active');
+      state.filterNewUsed = this.getAttribute('data-filter');
+      state.filterMake = '';
+      state.filterModel = '';
+      saveFilters();
+      updateFilterDropdowns();
+      renderSearchList();
+    });
+  }
+
+  $('vehicle-list').addEventListener('click', function (e) {
+    var card = e.target.closest('.vehicle-card');
+    if (card) openVehicleDetail(card.getAttribute('data-id'));
+  });
+
+  var navBtns = $('bottom-nav').querySelectorAll('.nav-btn');
+  for (var n = 0; n < navBtns.length; n++) {
+    navBtns[n].addEventListener('click', function () {
+      for (var k = 0; k < navBtns.length; k++) navBtns[k].classList.remove('active');
+      this.classList.add('active');
+      var tab = this.getAttribute('data-tab');
+      if (tab === 'search') { showView('view-search'); loadInventory(true); }
+      else if (tab === 'review') { showView('view-review'); loadNeedsReview(); }
+      else if (tab === 'imports') { showView('view-imports'); loadImportsView(); }
+      else if (tab === 'admin') { showView('view-admin'); loadAdminView(); }
+    });
+  }
+
+  $('btn-upload-report').addEventListener('click', function () {
+    var fileInput = $('upload-file-input');
+    var statusEl = $('upload-status');
+    if (!fileInput.files || !fileInput.files[0]) {
+      showAlert(statusEl, 'Pick a .pdf, .xlsx, or .csv file first', false);
+      return;
+    }
+    var file = fileInput.files[0];
+    var reader = new FileReader();
+    reader.onload = function () {
+      var b64 = String(reader.result || '').split(',')[1] || '';
+      showAlert(statusEl, 'Uploading ' + file.name + '...', true);
+      callApi('uploadReport', {
+        payload: {
+          fileName: file.name,
+          mimeType: file.type,
+          base64Data: b64
+        }
+      }).then(function (res) {
+        if (isAuthError(res)) { handleAuthFailure(res); return; }
+        if (!res || !res.ok) showAlert(statusEl, (res && (res.error || res.reason)) || 'Import failed', false);
+        else {
+          showAlert(statusEl, 'Imported ' + res.rows + ' rows (' + res.source + ')', true);
+          loadImportsView();
+          loadInventory(true);
+        }
+      }).catch(function (err) {
+        showAlert(statusEl, err.message, false);
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+
+  $('btn-run-gmail').addEventListener('click', function () {
+    var statusEl = $('upload-status');
+    showAlert(statusEl, 'Checking email...', true);
+    callApi('runImportNow').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) showAlert(statusEl, (res && res.error) || 'Failed', false);
+      else {
+        var s = res.summary;
+        showAlert(statusEl, 'Email check done: ' + s.succeeded + ' imported, ' + s.skipped + ' skipped, ' + s.failed + ' failed', s.failed === 0);
+        loadImportsView();
+        loadInventory(true);
+      }
+    }).catch(function (err) {
+      showAlert(statusEl, err.message, false);
+    });
+  });
+
+  $('btn-save-settings').addEventListener('click', function () {
+    var inputs = $('settings-editor').querySelectorAll('.setting-input');
+    var updates = [];
+    for (var i = 0; i < inputs.length; i++) {
+      updates.push({ key: inputs[i].getAttribute('data-key'), value: inputs[i].value });
+    }
+    callApi('updateSettings', { updates: updates }).then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      var el = $('settings-status');
+      if (!res || !res.ok) showAlert(el, (res && res.error) || 'Failed', false);
+      else {
+        showAlert(el, 'Settings saved', true);
+        loadInventory(true);
+      }
+    }).catch(function (err) {
+      showAlert($('settings-status'), err.message, false);
+    });
+  });
+
+  $('btn-save-user').addEventListener('click', function () {
+    var el = $('users-status');
+    callApi('saveUser', {
+      user: {
+        name: $('new-user-name').value,
+        email: $('new-user-email').value,
+        role: $('new-user-role').value,
+        can_see_cost: $('new-user-cost').checked,
+        pin: $('new-user-pin').value
+      }
+    }).then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) showAlert(el, (res && res.error) || 'Save failed', false);
+      else {
+        showAlert(el, 'User saved', true);
+        $('new-user-name').value = '';
+        $('new-user-email').value = '';
+        $('new-user-pin').value = '';
+        loadAdminView();
+      }
+    }).catch(function (err) {
+      showAlert(el, err.message, false);
+    });
+  });
+
+  // Pull-down refresh on touch devices
+  var touchStartY = 0;
+  window.addEventListener('touchstart', function (e) {
+    if (window.scrollY === 0 && e.touches && e.touches[0]) {
+      touchStartY = e.touches[0].clientY;
+    } else {
+      touchStartY = 0;
+    }
+  }, { passive: true });
+  window.addEventListener('touchmove', function (e) {
+    if (touchStartY && e.touches && e.touches[0] && (e.touches[0].clientY - touchStartY) > 70) {
+      $('pull-indicator').classList.remove('hidden');
+    }
+  }, { passive: true });
+  window.addEventListener('touchend', function () {
+    if (!$('pull-indicator').classList.contains('hidden')) {
+      $('pull-indicator').classList.add('hidden');
+      if (state.token) loadInventory(false);
+    }
+    touchStartY = 0;
+  }, { passive: true });
+
+  window.addEventListener('online', function () {
+    setOfflineState(false);
+    if (state.token) loadInventory(true);
+  });
+  window.addEventListener('offline', function () {
+    setOfflineState(true);
+  });
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    });
+  }
+
+  setOfflineState(!navigator.onLine);
+
+  // Bootstrap session if token exists
+  if (state.token) {
+    $('top-bar').classList.remove('hidden');
+    $('freshness-wrap').classList.remove('hidden');
+    showView('view-search');
+    renderSkeletonCards();
+    callApi('getInventory').then(function (res) {
+      if (res && res.ok) {
+        applyInventoryBundle(res);
+        enterAuthenticatedApp(true);
+      } else {
+        handleAuthFailure(res);
+      }
+    }).catch(function (err) {
+      if (err && err.isNetwork) {
+        renderOfflineCard($('vehicle-list'));
+      } else {
+        logout();
+      }
+    });
+  } else {
+    initLoginScreen();
+  }
+})();
