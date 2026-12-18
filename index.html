@@ -92,7 +92,13 @@
     <!-- My Dashboard View -->
     <main id="view-dashboard" class="view hidden">
       <div class="dash-header-row">
-        <h2 id="dashboard-heading" class="section-title" style="margin:0;">My Dashboard</h2>
+        <div class="dash-title-group">
+          <button id="btn-dash-back-team" class="back-pill-btn hidden" type="button" style="margin-bottom:0;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>Team</span>
+          </button>
+          <h2 id="dashboard-heading" class="section-title" style="margin:0;">My Dashboard</h2>
+        </div>
         <select id="dashboard-person-picker" class="pill-select dash-picker hidden" aria-label="Select salesperson"></select>
       </div>
       <div id="dashboard-content"></div>

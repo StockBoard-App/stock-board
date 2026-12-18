@@ -79,6 +79,8 @@
     historyExpanded: false,
     cachedHistory: [],
     dashboard: null,
+    teamDashboard: null,
+    dashboardMode: 'team',
     dashboardSelectedName: '',
     activeTab: 'search',
     adminUsers: [],
@@ -307,6 +309,7 @@
   function initLoginScreen(reasonMsg) {
     closeAllSheets();
     showView('view-login');
+    $('app').classList.remove('has-nav');
     $('top-bar').classList.add('hidden');
     $('freshness-wrap').classList.add('hidden');
     $('bottom-nav').classList.add('hidden');
@@ -343,6 +346,7 @@
 
   function configureNavForRole() {
     var isMgr = isManagerOrAdmin();
+    $('app').classList.add('has-nav');
     $('bottom-nav').classList.remove('hidden');
     var mgrBtns = $('bottom-nav').querySelectorAll('.mgr-only-nav');
     for (var i = 0; i < mgrBtns.length; i++) {
@@ -355,6 +359,8 @@
       picker.classList.add('hidden');
       picker.innerHTML = '';
     }
+    var backBtn = $('btn-dash-back-team');
+    if (backBtn && !isMgr) backBtn.classList.add('hidden');
   }
 
   function setActiveNav(tabName) {
@@ -390,10 +396,12 @@
     var container = $('dashboard-content');
     var data = state.dashboard;
     var picker = $('dashboard-person-picker');
+    var backBtn = $('btn-dash-back-team');
     var heading = $('dashboard-heading');
     var isMgr = isManagerOrAdmin();
 
-    if (heading) heading.textContent = isMgr ? 'Dashboard' : 'My Dashboard';
+    if (heading) heading.textContent = isMgr ? 'Salesperson View' : 'My Dashboard';
+    if (backBtn) backBtn.classList.toggle('hidden', !isMgr);
 
     if (!data) {
       renderDashboardSkeleton();
@@ -470,6 +478,147 @@
         '</div>' +
         metaHtml +
       '</div>';
+  }
+
+  function renderTeamDashboardSkeleton() {
+    $('dashboard-content').innerHTML =
+      '<div class="store-totals-grid">' +
+        '<div class="store-total-card"><div class="skel-line" style="width:60%;height:12px;"></div><div class="skel-line" style="width:45%;height:26px;margin-top:8px;"></div></div>' +
+        '<div class="store-total-card"><div class="skel-line" style="width:60%;height:12px;"></div><div class="skel-line" style="width:45%;height:26px;margin-top:8px;"></div></div>' +
+        '<div class="store-total-card"><div class="skel-line" style="width:60%;height:12px;"></div><div class="skel-line" style="width:45%;height:26px;margin-top:8px;"></div></div>' +
+        '<div class="store-total-card"><div class="skel-line" style="width:60%;height:12px;"></div><div class="skel-line" style="width:45%;height:26px;margin-top:8px;"></div></div>' +
+        '<div class="store-total-card"><div class="skel-line" style="width:60%;height:12px;"></div><div class="skel-line" style="width:55%;height:26px;margin-top:8px;"></div></div>' +
+      '</div>' +
+      '<div class="card"><div class="skel-line" style="width:100%;height:120px;"></div></div>';
+  }
+
+  function openPersonDashboard(personName) {
+    if (!isManagerOrAdmin()) return;
+    state.dashboardMode = 'person';
+    state.dashboardSelectedName = personName;
+    loadDashboard(false, personName);
+  }
+
+  function renderTeamDashboard() {
+    var container = $('dashboard-content');
+    var data = state.teamDashboard;
+    var picker = $('dashboard-person-picker');
+    var backBtn = $('btn-dash-back-team');
+    var heading = $('dashboard-heading');
+
+    if (heading) heading.textContent = 'Team Dashboard';
+    if (backBtn) backBtn.classList.add('hidden');
+    if (picker) {
+      picker.classList.add('hidden');
+      picker.innerHTML = '';
+    }
+
+    if (!data) {
+      renderTeamDashboardSkeleton();
+      return;
+    }
+
+    var t = data.storeTotals || {};
+    var gapText = (t.price_gap !== null && t.price_gap !== undefined) ? fmtMoney(t.price_gap) : '—';
+    var totalsHtml =
+      '<div class="store-totals-grid">' +
+        '<div class="store-total-card"><div class="stat-label">Units Sold</div><div class="store-total-val">' + escapeHtml(fmtDashNum(t.units_sold)) + '</div></div>' +
+        '<div class="store-total-card"><div class="stat-label"># of Appts</div><div class="store-total-val">' + escapeHtml(fmtDashNum(t.appts)) + '</div></div>' +
+        '<div class="store-total-card"><div class="stat-label">Pacing to Sell</div><div class="store-total-val">' + escapeHtml(fmtDashNum(t.pacing_to_sell)) + '</div></div>' +
+        '<div class="store-total-card"><div class="stat-label">Store Price Gap</div><div class="store-total-val">' + escapeHtml(gapText) + '</div></div>' +
+        '<div class="store-total-card"><div class="stat-label">Days Worked</div><div class="store-total-val">' + escapeHtml(t.days_worked_short || '—') + '</div></div>' +
+      '</div>';
+
+    var team = Array.isArray(data.team) ? data.team : [];
+    var cardsHtml = '';
+    var tableHtml = '';
+
+    if (team.length === 0) {
+      cardsHtml = '<div class="card muted">No team entries found on scoreboard.</div>';
+    } else {
+      cardsHtml = '<div class="team-cards">' + team.map(function (p) {
+        var pct = Math.min(100, Math.max(0, Number(p.progress_pct) || 0));
+        var paceNum = Number(p.pace);
+        var paceText = (p.pace !== null && p.pace !== undefined && !isNaN(paceNum)) ? paceNum.toFixed(1) : '—';
+        return '<button type="button" class="team-person-card" data-person-name="' + escapeHtml(p.name) + '">' +
+          '<div class="team-person-top">' +
+            '<span class="team-person-name">' + escapeHtml(p.name) + '</span>' +
+            '<span class="team-person-units">' + escapeHtml(fmtDashNum(p.units_sold)) + ' <span class="muted small-text">/ ' + escapeHtml(fmtDashNum(p.goal)) + '</span></span>' +
+          '</div>' +
+          '<div class="dash-progress-track">' +
+            '<div class="dash-progress-fill' + (pct >= 100 ? ' goal-hit' : '') + '" style="width:' + pct + '%;"></div>' +
+          '</div>' +
+          '<div class="team-person-sub">' +
+            '<span>Variance: <strong class="mono">' + escapeHtml(fmtDashNum(p.variance)) + '</strong></span>' +
+            '<span>Pace: <strong class="mono">' + escapeHtml(paceText) + '</strong></span>' +
+            '<span class="mono" style="margin-left:auto;">' + escapeHtml(String(pct)) + '%</span>' +
+          '</div>' +
+        '</button>';
+      }).join('') + '</div>';
+
+      tableHtml = '<div class="team-table-wrap"><table class="team-table">' +
+        '<thead><tr>' +
+          '<th>Salesperson</th>' +
+          '<th class="num">Units Sold</th>' +
+          '<th class="num">Goal</th>' +
+          '<th>Progress</th>' +
+          '<th class="num">Variance</th>' +
+          '<th class="num">Pace</th>' +
+        '</tr></thead><tbody>' +
+        team.map(function (p) {
+          var pct = Math.min(100, Math.max(0, Number(p.progress_pct) || 0));
+          var paceNum = Number(p.pace);
+          var paceText = (p.pace !== null && p.pace !== undefined && !isNaN(paceNum)) ? paceNum.toFixed(1) : '—';
+          return '<tr data-person-name="' + escapeHtml(p.name) + '">' +
+            '<td class="team-row-name">' + escapeHtml(p.name) + '</td>' +
+            '<td class="num">' + escapeHtml(fmtDashNum(p.units_sold)) + '</td>' +
+            '<td class="num">' + escapeHtml(fmtDashNum(p.goal)) + '</td>' +
+            '<td><div class="team-table-prog"><div class="dash-progress-track"><div class="dash-progress-fill' + (pct >= 100 ? ' goal-hit' : '') + '" style="width:' + pct + '%;"></div></div><span class="mono small-text">' + escapeHtml(String(pct)) + '%</span></div></td>' +
+            '<td class="num">' + escapeHtml(fmtDashNum(p.variance)) + '</td>' +
+            '<td class="num">' + escapeHtml(paceText) + '</td>' +
+          '</tr>';
+        }).join('') +
+      '</tbody></table></div>';
+    }
+
+    var wdLabel = (data.workdays && data.workdays.label) ? data.workdays.label : '';
+    var asOfText = data.asOf ? ('as of ' + fmtTimeShort(data.asOf)) : '';
+    var footerHtml = (wdLabel || asOfText)
+      ? '<div class="dash-meta-row" style="border-top:0;padding-top:10px;margin-top:4px;"><span>' + escapeHtml(wdLabel) + '</span><span class="mono">' + escapeHtml(asOfText) + '</span></div>'
+      : '';
+
+    container.innerHTML = totalsHtml + cardsHtml + tableHtml + footerHtml;
+
+    var triggers = container.querySelectorAll('[data-person-name]');
+    for (var i = 0; i < triggers.length; i++) {
+      triggers[i].addEventListener('click', function () {
+        var name = this.getAttribute('data-person-name');
+        if (name) openPersonDashboard(name);
+      });
+    }
+  }
+
+  function loadTeamDashboard(silent) {
+    if (!state.token || !isManagerOrAdmin()) return Promise.resolve();
+    if (!state.teamDashboard && !silent) renderTeamDashboardSkeleton();
+    var caller = silent ? callApiQuiet : callApi;
+    return caller('getTeamDashboard').then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) {
+        $('dashboard-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml((res && res.error) || 'Failed to load team dashboard') + '</div>';
+        return;
+      }
+      state.teamDashboard = res;
+      if (state.dashboardMode === 'team') renderTeamDashboard();
+    }).catch(function (err) {
+      if (err && err.isNetwork) {
+        renderOfflineCard($('dashboard-content'));
+        return;
+      }
+      if (!silent) {
+        $('dashboard-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml(err.message) + '</div>';
+      }
+    });
   }
 
   function loadDashboard(silent, requestedName) {
@@ -563,6 +712,8 @@
     state.settings = null;
     state.vehicles = [];
     state.dashboard = null;
+    state.teamDashboard = null;
+    state.dashboardMode = 'team';
     state.dashboardSelectedName = '';
     localStorage.removeItem(TOKEN_KEY);
     initLoginScreen(reasonMsg);
@@ -1296,9 +1447,35 @@
   }
 
   function syncEditCostState() {
-    var isSales = $('edit-user-role').value === 'sales';
-    $('edit-user-cost').disabled = isSales;
+    var roleSel = $('edit-user-role');
+    var isAdmin = Boolean(state.user && state.user.role === 'admin');
+    var opts = roleSel.options;
+    for (var o = 0; o < opts.length; o++) {
+      opts[o].disabled = !isAdmin && opts[o].value !== 'sales';
+    }
+    if (!isAdmin) roleSel.value = 'sales';
+    var isSales = roleSel.value === 'sales';
+    $('edit-user-cost').disabled = isSales || !isAdmin;
     if (isSales) $('edit-user-cost').checked = false;
+  }
+
+  function syncNewUserRoleOptions() {
+    var roleSel = $('new-user-role');
+    var costEl = $('new-user-cost');
+    var isAdmin = Boolean(state.user && state.user.role === 'admin');
+    var opts = roleSel.options;
+    for (var o = 0; o < opts.length; o++) {
+      opts[o].disabled = !isAdmin && opts[o].value !== 'sales';
+    }
+    if (!isAdmin) {
+      roleSel.value = 'sales';
+      costEl.checked = false;
+      costEl.disabled = true;
+    } else {
+      var isSales = roleSel.value === 'sales';
+      costEl.disabled = isSales;
+      if (isSales) costEl.checked = false;
+    }
   }
 
   function openEditUserSheet(user) {
@@ -1315,6 +1492,15 @@
     openSheet('sheet-edit-user');
   }
 
+  function canManageUserRow(u) {
+    if (!state.user || !u) return false;
+    if (state.user.role === 'admin') return true;
+    if (state.user.role === 'manager') {
+      return String(u.role || '').trim().toLowerCase() === 'sales';
+    }
+    return false;
+  }
+
   function loadAdminView() {
     callApi('getSettings').then(function (res) {
       if (isAuthError(res)) { handleAuthFailure(res); return; }
@@ -1327,8 +1513,9 @@
       }).join('');
     }).catch(function () {});
 
-    var isAdmin = Boolean(state.user && state.user.role === 'admin');
-    $('admin-add-user-box').classList.toggle('hidden', !isAdmin);
+    var canManage = isManagerOrAdmin();
+    $('admin-add-user-box').classList.toggle('hidden', !canManage);
+    if (canManage) syncNewUserRoleOptions();
     callApi('getUsers').then(function (res) {
       if (isAuthError(res)) { handleAuthFailure(res); return; }
       if (!res || !res.ok) return;
@@ -1336,30 +1523,28 @@
       $('users-list').innerHTML = state.adminUsers.map(function (u) {
         var isInactive = u.active === false;
         var isSelf = state.user && String(u.email || '').toLowerCase() === String(state.user.email || '').toLowerCase();
-        var editBtn = isAdmin
+        var allowed = canManageUserRow(u);
+        var editBtn = allowed
           ? '<button type="button" class="btn btn-secondary edit-user-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Edit</button>'
           : '';
-        var resetBtn = '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>';
+        var resetBtn = allowed
+          ? '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>'
+          : '';
         var stateBtn = '';
-        if (isAdmin) {
+        if (allowed) {
           if (isInactive) {
             stateBtn = '<button type="button" class="btn btn-primary reactivate-user-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reactivate</button>';
           } else if (!isSelf) {
             stateBtn = '<button type="button" class="btn btn-danger deactivate-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Deactivate</button>';
           }
         }
-        var delBtn = (isAdmin && isInactive && !isSelf)
+        var delBtn = (allowed && isInactive && !isSelf)
           ? '<button type="button" class="btn btn-danger delete-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '" data-name="' + escapeHtml(u.name || u.email) + '">Delete</button>'
           : '';
         var sbTag = u.scoreboard_name ? (' <span class="badge-pill">' + escapeHtml(u.scoreboard_name) + '</span>') : '';
         return '<div class="user-row">' +
           '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + sbTag + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
-          '<div class="user-actions">' +
-            editBtn +
-            resetBtn +
-            stateBtn +
-            delBtn +
-          '</div>' +
+          (allowed ? '<div class="user-actions">' + editBtn + resetBtn + stateBtn + delBtn + '</div>' : '') +
         '</div>';
       }).join('');
 
@@ -1490,16 +1675,28 @@
   $('btn-logout').addEventListener('click', function () { logout(); });
   $('btn-refresh').addEventListener('click', function () {
     if (state.activeTab === 'dashboard') {
-      loadDashboard(false, isManagerOrAdmin() ? state.dashboardSelectedName : '');
+      if (isManagerOrAdmin() && state.dashboardMode === 'team') {
+        loadTeamDashboard(false);
+      } else {
+        loadDashboard(false, isManagerOrAdmin() ? state.dashboardSelectedName : '');
+      }
     } else {
       loadInventory(false);
     }
   });
+  $('btn-dash-back-team').addEventListener('click', function () {
+    if (!isManagerOrAdmin()) return;
+    state.dashboardMode = 'team';
+    if (state.teamDashboard) renderTeamDashboard();
+    else loadTeamDashboard(false);
+  });
   $('dashboard-person-picker').addEventListener('change', function () {
     if (!isManagerOrAdmin()) return;
+    state.dashboardMode = 'person';
     state.dashboardSelectedName = this.value;
     loadDashboard(false, this.value);
   });
+  $('new-user-role').addEventListener('change', syncNewUserRoleOptions);
   $('btn-retry-connection').addEventListener('click', function () {
     if (state.token) loadInventory(false);
     else setOfflineState(!navigator.onLine);
@@ -1587,7 +1784,15 @@
       var tab = this.getAttribute('data-tab');
       if (!isManagerOrAdmin() && tab !== 'dashboard' && tab !== 'search') return;
       setActiveNav(tab);
-      if (tab === 'dashboard') { showView('view-dashboard'); loadDashboard(false, isManagerOrAdmin() ? state.dashboardSelectedName : ''); }
+      if (tab === 'dashboard') {
+        showView('view-dashboard');
+        if (isManagerOrAdmin()) {
+          state.dashboardMode = 'team';
+          loadTeamDashboard(false);
+        } else {
+          loadDashboard(false, '');
+        }
+      }
       else if (tab === 'search') { showView('view-search'); loadInventory(true); }
       else if (tab === 'review') { showView('view-review'); loadNeedsReview(); }
       else if (tab === 'imports') { showView('view-imports'); loadImportsView(); }
