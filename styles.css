@@ -534,9 +534,10 @@ option, optgroup {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
-.vc-head-left { min-width: 0; flex: 1; }
+.vc-head-left { min-width: 0; flex: 1 1 155px; }
 .vc-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .vc-title {
   font-family: var(--font-display);
@@ -545,13 +546,14 @@ option, optgroup {
   line-height: 1.25;
   letter-spacing: -0.015em;
   color: var(--ink);
+  overflow-wrap: break-word;
 }
 .vc-trim {
   font-size: 13px;
   color: var(--muted);
   margin-top: 3px;
 }
-.vc-price-col { text-align: right; flex-shrink: 0; }
+.vc-price-col { text-align: right; flex: 0 1 auto; margin-left: auto; max-width: 100%; }
 .vc-price {
   font-family: var(--font-mono);
   font-weight: 600;
@@ -572,9 +574,10 @@ option, optgroup {
 }
 .vc-sub {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
   margin-top: 4px;
+  line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1113,7 +1116,9 @@ option, optgroup {
 }
 .nav-btn {
   flex: 1;
+  min-width: 0;
   min-height: 48px;
+  padding: 4px 2px;
   border: 1px solid transparent;
   border-radius: var(--r-s);
   background: transparent;
