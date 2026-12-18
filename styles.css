@@ -1250,11 +1250,20 @@ option, optgroup {
 .setting-row { padding: 10px 0; border-bottom: var(--hair); }
 .user-row {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  padding: 10px 0;
+  padding: 12px 0;
   border-bottom: var(--hair);
+}
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sheet-scrollable {
+  max-height: 88vh;
+  overflow-y: auto;
 }
 
 /* Spinner Pill */

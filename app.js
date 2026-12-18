@@ -81,6 +81,7 @@
     dashboard: null,
     dashboardSelectedName: '',
     activeTab: 'search',
+    adminUsers: [],
     offline: !navigator.onLine
   };
 
@@ -227,6 +228,7 @@
     $('sheet-account').classList.add('hidden');
     $('sheet-sort').classList.add('hidden');
     $('sheet-confirm-sold').classList.add('hidden');
+    $('sheet-edit-user').classList.add('hidden');
   }
 
   function openSheet(sheetId) {
@@ -1293,6 +1295,26 @@
     });
   }
 
+  function syncEditCostState() {
+    var isSales = $('edit-user-role').value === 'sales';
+    $('edit-user-cost').disabled = isSales;
+    if (isSales) $('edit-user-cost').checked = false;
+  }
+
+  function openEditUserSheet(user) {
+    if (!user) return;
+    $('edit-user-original-email').value = user.email || '';
+    $('edit-user-name').value = user.name || '';
+    $('edit-user-email').value = user.email || '';
+    $('edit-user-role').value = user.role || 'sales';
+    $('edit-user-scoreboard').value = user.scoreboard_name || '';
+    $('edit-user-cost').checked = Boolean(user.can_see_cost);
+    $('edit-user-active').checked = user.active !== false;
+    $('edit-user-error').classList.add('hidden');
+    syncEditCostState();
+    openSheet('sheet-edit-user');
+  }
+
   function loadAdminView() {
     callApi('getSettings').then(function (res) {
       if (isAuthError(res)) { handleAuthFailure(res); return; }
@@ -1305,25 +1327,57 @@
       }).join('');
     }).catch(function () {});
 
-    $('admin-add-user-box').classList.toggle('hidden', !state.user || state.user.role !== 'admin');
+    var isAdmin = Boolean(state.user && state.user.role === 'admin');
+    $('admin-add-user-box').classList.toggle('hidden', !isAdmin);
     callApi('getUsers').then(function (res) {
       if (isAuthError(res)) { handleAuthFailure(res); return; }
       if (!res || !res.ok) return;
-      $('users-list').innerHTML = (res.users || []).map(function (u) {
+      state.adminUsers = res.users || [];
+      $('users-list').innerHTML = state.adminUsers.map(function (u) {
         var isInactive = u.active === false;
         var isSelf = state.user && String(u.email || '').toLowerCase() === String(state.user.email || '').toLowerCase();
-        var deactBtn = (!isInactive && state.user && state.user.role === 'admin' && !isSelf)
-          ? '<button type="button" class="btn btn-danger deactivate-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Deactivate</button>'
+        var editBtn = isAdmin
+          ? '<button type="button" class="btn btn-secondary edit-user-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Edit</button>'
+          : '';
+        var resetBtn = '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>';
+        var stateBtn = '';
+        if (isAdmin) {
+          if (isInactive) {
+            stateBtn = '<button type="button" class="btn btn-primary reactivate-user-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reactivate</button>';
+          } else if (!isSelf) {
+            stateBtn = '<button type="button" class="btn btn-danger deactivate-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Deactivate</button>';
+          }
+        }
+        var delBtn = (isAdmin && isInactive && !isSelf)
+          ? '<button type="button" class="btn btn-danger delete-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '" data-name="' + escapeHtml(u.name || u.email) + '">Delete</button>'
           : '';
         var sbTag = u.scoreboard_name ? (' <span class="badge-pill">' + escapeHtml(u.scoreboard_name) + '</span>') : '';
         return '<div class="user-row">' +
           '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + sbTag + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
-          '<div style="display:flex;gap:6px;flex-shrink:0;">' +
-            '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>' +
-            deactBtn +
+          '<div class="user-actions">' +
+            editBtn +
+            resetBtn +
+            stateBtn +
+            delBtn +
           '</div>' +
         '</div>';
       }).join('');
+
+      var editBtns = $('users-list').querySelectorAll('.edit-user-btn');
+      for (var eIdx = 0; eIdx < editBtns.length; eIdx++) {
+        editBtns[eIdx].addEventListener('click', function () {
+          var targetEmail = String(this.getAttribute('data-email') || '').toLowerCase();
+          var found = null;
+          for (var uIdx = 0; uIdx < state.adminUsers.length; uIdx++) {
+            if (String(state.adminUsers[uIdx].email || '').toLowerCase() === targetEmail) {
+              found = state.adminUsers[uIdx];
+              break;
+            }
+          }
+          if (found) openEditUserSheet(found);
+        });
+      }
+
       var btns = $('users-list').querySelectorAll('.reset-pin-btn');
       for (var i = 0; i < btns.length; i++) {
         btns[i].addEventListener('click', function () {
@@ -1342,6 +1396,7 @@
           });
         });
       }
+
       var deactBtns = $('users-list').querySelectorAll('.deactivate-user-btn');
       for (var d = 0; d < deactBtns.length; d++) {
         deactBtns[d].addEventListener('click', function () {
@@ -1352,6 +1407,42 @@
             if (!r || !r.ok) showAlert($('users-status'), (r && r.error) || 'Deactivate failed', false);
             else {
               showAlert($('users-status'), 'Deactivated ' + email, true);
+              loadAdminView();
+            }
+          }).catch(function (err) {
+            showAlert($('users-status'), err.message, false);
+          });
+        });
+      }
+
+      var reactBtns = $('users-list').querySelectorAll('.reactivate-user-btn');
+      for (var ra = 0; ra < reactBtns.length; ra++) {
+        reactBtns[ra].addEventListener('click', function () {
+          var email = this.getAttribute('data-email');
+          callApi('reactivateUser', { email: email }).then(function (r) {
+            if (isAuthError(r)) { handleAuthFailure(r); return; }
+            if (!r || !r.ok) showAlert($('users-status'), (r && r.error) || 'Reactivate failed', false);
+            else {
+              showAlert($('users-status'), 'Reactivated ' + email, true);
+              loadAdminView();
+            }
+          }).catch(function (err) {
+            showAlert($('users-status'), err.message, false);
+          });
+        });
+      }
+
+      var delBtns = $('users-list').querySelectorAll('.delete-user-btn');
+      for (var dl = 0; dl < delBtns.length; dl++) {
+        delBtns[dl].addEventListener('click', function () {
+          var email = this.getAttribute('data-email');
+          var name = this.getAttribute('data-name') || email;
+          if (!confirm('Delete ' + name + ' for good? This can\'t be undone.')) return;
+          callApi('deleteUser', { email: email }).then(function (r) {
+            if (isAuthError(r)) { handleAuthFailure(r); return; }
+            if (!r || !r.ok) showAlert($('users-status'), (r && r.error) || 'Delete failed', false);
+            else {
+              showAlert($('users-status'), 'Deleted ' + name, true);
               loadAdminView();
             }
           }).catch(function (err) {
@@ -1597,6 +1688,36 @@
       }
     }).catch(function (err) {
       showAlert(el, err.message, false);
+    });
+  });
+
+  $('edit-user-role').addEventListener('change', syncEditCostState);
+  $('btn-cancel-edit-user').addEventListener('click', closeAllSheets);
+  $('btn-save-edit-user').addEventListener('click', function () {
+    var errEl = $('edit-user-error');
+    errEl.classList.add('hidden');
+    var origEmail = $('edit-user-original-email').value;
+    callApi('editUser', {
+      original_email: origEmail,
+      user: {
+        name: $('edit-user-name').value,
+        email: $('edit-user-email').value,
+        role: $('edit-user-role').value,
+        scoreboard_name: $('edit-user-scoreboard').value.trim(),
+        can_see_cost: $('edit-user-cost').checked,
+        active: $('edit-user-active').checked
+      }
+    }).then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) {
+        showAlert(errEl, (res && res.error) || 'Update failed', false);
+        return;
+      }
+      closeAllSheets();
+      showAlert($('users-status'), res.sessionsCleared ? 'User updated (sessions cleared)' : 'User updated', true);
+      loadAdminView();
+    }).catch(function (err) {
+      showAlert(errEl, err.message, false);
     });
   });
 

@@ -181,7 +181,7 @@
         <h2 class="section-title">Users &amp; PIN Management</h2>
         <div id="users-list"></div>
         <div id="admin-add-user-box" class="hidden" style="margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px;">
-          <h3 class="section-subtitle">Add / Update User</h3>
+          <h3 class="section-subtitle">Add User</h3>
           <input id="new-user-name" class="input" placeholder="Full Name" style="margin-top:8px;">
           <input id="new-user-email" class="input" placeholder="Email" type="email" style="margin-top:8px;">
           <select id="new-user-role" class="input" style="margin-top:8px;">
@@ -270,6 +270,34 @@
       <p id="confirm-sold-desc" class="muted" style="margin: 6px 0 14px;"></p>
       <button id="btn-confirm-sold-yes" class="btn btn-primary btn-block" type="button">Yes, Mark Sold</button>
       <button id="btn-confirm-sold-cancel" class="btn btn-ghost btn-block" type="button">Cancel</button>
+    </div>
+
+    <!-- Edit User Bottom Sheet -->
+    <div id="sheet-edit-user" class="bottom-sheet sheet-scrollable hidden" role="dialog" aria-label="Edit user">
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" style="margin-bottom: 10px;">Edit User</div>
+      <input id="edit-user-original-email" type="hidden">
+      <label class="field-label" for="edit-user-name">Name</label>
+      <input id="edit-user-name" class="input" type="text" placeholder="Full Name">
+      <label class="field-label" for="edit-user-email">Email</label>
+      <input id="edit-user-email" class="input" type="email" placeholder="Email">
+      <label class="field-label" for="edit-user-role">Role</label>
+      <select id="edit-user-role" class="input">
+        <option value="sales">Sales</option>
+        <option value="manager">Manager</option>
+        <option value="admin">Admin</option>
+      </select>
+      <label class="field-label" for="edit-user-scoreboard">Scoreboard Name</label>
+      <input id="edit-user-scoreboard" class="input" type="text" placeholder="Scoreboard Name (optional)">
+      <label class="checkbox-row">
+        <input id="edit-user-cost" type="checkbox"> Can see cost (Manager/Admin only)
+      </label>
+      <label class="checkbox-row" style="margin-top:0;">
+        <input id="edit-user-active" type="checkbox"> Active
+      </label>
+      <div id="edit-user-error" class="alert alert-danger hidden"></div>
+      <button id="btn-save-edit-user" class="btn btn-primary btn-block" type="button">Save Changes</button>
+      <button id="btn-cancel-edit-user" class="btn btn-ghost btn-block" type="button">Cancel</button>
     </div>
   </div>
 
