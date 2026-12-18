@@ -1299,3 +1299,116 @@ option, optgroup {
   border-top-color: var(--accent);
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* My Dashboard (Ledger) */
+.dash-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.dash-picker {
+  max-width: 180px;
+}
+.dash-card {
+  display: grid;
+  gap: 16px;
+}
+.dash-hero-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dash-name-tag {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.dash-big-num {
+  font-family: var(--font-mono);
+  font-size: 44px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  margin-top: 4px;
+}
+.dash-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.dash-metric-box {
+  background: var(--surface-2);
+  border: var(--hair);
+  border-radius: var(--r-s);
+  padding: 12px 10px;
+}
+.dash-metric-val {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  margin-top: 4px;
+  line-height: 1.1;
+}
+.dash-metric-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.dash-progress-wrap {
+  display: grid;
+  gap: 6px;
+}
+.dash-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.dash-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.dash-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--r-pill);
+  transition: width var(--t-base) var(--ease);
+}
+.dash-progress-fill.goal-hit {
+  background: var(--pos);
+}
+.dash-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: var(--hair);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.dash-empty-card {
+  text-align: center;
+  padding: 28px 18px;
+}
+.dash-empty-title {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+}

@@ -89,6 +89,15 @@
       </div>
     </main>
 
+    <!-- My Dashboard View -->
+    <main id="view-dashboard" class="view hidden">
+      <div class="dash-header-row">
+        <h2 id="dashboard-heading" class="section-title" style="margin:0;">My Dashboard</h2>
+        <select id="dashboard-person-picker" class="pill-select dash-picker hidden" aria-label="Select salesperson"></select>
+      </div>
+      <div id="dashboard-content"></div>
+    </main>
+
     <!-- Search / Inventory View -->
     <main id="view-search" class="view hidden">
       <div id="pull-indicator" class="pull-indicator hidden">Release to refresh...</div>
@@ -183,6 +192,7 @@
           <label class="checkbox-row">
             <input id="new-user-cost" type="checkbox"> Can see cost (Manager/Admin only)
           </label>
+          <input id="new-user-scoreboard" class="input" placeholder="Scoreboard Name (optional)" style="margin-top:8px;">
           <input id="new-user-pin" class="input" placeholder="6-digit PIN" inputmode="numeric" maxlength="6" style="margin-top:8px;">
           <button id="btn-save-user" class="btn btn-primary btn-block" type="button">Save User</button>
         </div>
@@ -190,21 +200,25 @@
       </div>
     </main>
 
-    <!-- Bottom Nav for Managers / Admins -->
+    <!-- Bottom Nav -->
     <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Main navigation">
+      <button type="button" data-tab="dashboard" class="nav-btn">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span id="nav-dashboard-label">My Dashboard</span>
+      </button>
       <button type="button" data-tab="search" class="nav-btn active">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
         <span>Inventory</span>
       </button>
-      <button type="button" data-tab="review" class="nav-btn">
+      <button type="button" data-tab="review" class="nav-btn mgr-only-nav">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>Review</span>
       </button>
-      <button type="button" data-tab="imports" class="nav-btn">
+      <button type="button" data-tab="imports" class="nav-btn mgr-only-nav">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         <span>Imports</span>
       </button>
-      <button type="button" data-tab="admin" class="nav-btn">
+      <button type="button" data-tab="admin" class="nav-btn mgr-only-nav">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Settings</span>
       </button>

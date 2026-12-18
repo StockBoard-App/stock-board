@@ -78,6 +78,9 @@
     pendingSoldPayload: null,
     historyExpanded: false,
     cachedHistory: [],
+    dashboard: null,
+    dashboardSelectedName: '',
+    activeTab: 'search',
     offline: !navigator.onLine
   };
 
@@ -213,7 +216,7 @@
   }
 
   function showView(viewId) {
-    var views = ['view-login', 'view-search', 'view-detail', 'view-review', 'view-imports', 'view-admin'];
+    var views = ['view-login', 'view-dashboard', 'view-search', 'view-detail', 'view-review', 'view-imports', 'view-admin'];
     for (var i = 0; i < views.length; i++) {
       $(views[i]).classList.toggle('hidden', views[i] !== viewId);
     }
@@ -336,9 +339,171 @@
     }
   }
 
+  function configureNavForRole() {
+    var isMgr = isManagerOrAdmin();
+    $('bottom-nav').classList.remove('hidden');
+    var mgrBtns = $('bottom-nav').querySelectorAll('.mgr-only-nav');
+    for (var i = 0; i < mgrBtns.length; i++) {
+      mgrBtns[i].classList.toggle('hidden', !isMgr);
+    }
+    var lbl = $('nav-dashboard-label');
+    if (lbl) lbl.textContent = isMgr ? 'Dashboard' : 'My Dashboard';
+    var picker = $('dashboard-person-picker');
+    if (picker && !isMgr) {
+      picker.classList.add('hidden');
+      picker.innerHTML = '';
+    }
+  }
+
+  function setActiveNav(tabName) {
+    state.activeTab = tabName;
+    var btns = $('bottom-nav').querySelectorAll('.nav-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('active', btns[i].getAttribute('data-tab') === tabName);
+    }
+  }
+
+  function fmtDashNum(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var num = Number(n);
+    if (isNaN(num)) return String(n);
+    return Number.isInteger(num) ? String(num) : num.toFixed(1).replace(/\.0$/, '');
+  }
+
+  function renderDashboardSkeleton() {
+    $('dashboard-content').innerHTML =
+      '<div class="card">' +
+        '<div class="skel-line" style="width:32%;height:13px;"></div>' +
+        '<div class="skel-line" style="width:24%;height:42px;margin-top:10px;"></div>' +
+        '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px;">' +
+          '<div class="skel-line" style="height:64px;border-radius:8px;"></div>' +
+          '<div class="skel-line" style="height:64px;border-radius:8px;"></div>' +
+          '<div class="skel-line" style="height:64px;border-radius:8px;"></div>' +
+        '</div>' +
+        '<div class="skel-line" style="width:100%;height:10px;margin-top:16px;border-radius:99px;"></div>' +
+      '</div>';
+  }
+
+  function renderDashboard() {
+    var container = $('dashboard-content');
+    var data = state.dashboard;
+    var picker = $('dashboard-person-picker');
+    var heading = $('dashboard-heading');
+    var isMgr = isManagerOrAdmin();
+
+    if (heading) heading.textContent = isMgr ? 'Dashboard' : 'My Dashboard';
+
+    if (!data) {
+      renderDashboardSkeleton();
+      return;
+    }
+
+    if (isMgr && picker && Array.isArray(data.availablePeople) && data.availablePeople.length > 0) {
+      picker.innerHTML = data.availablePeople.map(function (name) {
+        return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
+      }).join('');
+      if (data.selectedName) {
+        picker.value = data.selectedName;
+        state.dashboardSelectedName = data.selectedName;
+      }
+      picker.classList.remove('hidden');
+    } else if (picker) {
+      picker.classList.add('hidden');
+      picker.innerHTML = '';
+    }
+
+    var wdLabel = (data.workdays && data.workdays.label) ? data.workdays.label : '';
+    var asOfText = data.asOf ? ('as of ' + fmtTimeShort(data.asOf)) : '';
+    var metaHtml = (wdLabel || asOfText)
+      ? '<div class="dash-meta-row"><span>' + escapeHtml(wdLabel) + '</span><span class="mono">' + escapeHtml(asOfText) + '</span></div>'
+      : '';
+
+    if (!data.configured || !data.person) {
+      container.innerHTML =
+        '<div class="card dash-empty-card">' +
+          '<div class="dash-empty-title">' + escapeHtml(data.message || 'Scoreboard not set up for you yet') + '</div>' +
+          '<div class="muted small-text" style="margin-top:6px;">Ask a manager to check your scoreboard name.</div>' +
+          metaHtml +
+        '</div>';
+      return;
+    }
+
+    var p = data.person;
+    var pct = Math.min(100, Math.max(0, Number(p.progress_pct) || 0));
+    var paceNum = Number(p.pace);
+    var paceText = (p.pace !== null && p.pace !== undefined && !isNaN(paceNum)) ? paceNum.toFixed(1) : '—';
+
+    container.innerHTML =
+      '<div class="card dash-card">' +
+        '<div class="dash-hero-top">' +
+          '<div>' +
+            '<div class="stat-label">Units Sold</div>' +
+            '<div class="dash-big-num">' + escapeHtml(fmtDashNum(p.units_sold)) + '</div>' +
+          '</div>' +
+          '<div class="dash-name-tag">' + escapeHtml(p.name) + '</div>' +
+        '</div>' +
+        '<div class="dash-metrics-grid">' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Goal</div>' +
+            '<div class="dash-metric-val">' + escapeHtml(fmtDashNum(p.goal)) + '</div>' +
+          '</div>' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Variance</div>' +
+            '<div class="dash-metric-val">' + escapeHtml(fmtDashNum(p.variance)) + '</div>' +
+            '<div class="dash-metric-sub">units to go</div>' +
+          '</div>' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Pace</div>' +
+            '<div class="dash-metric-val">' + escapeHtml(paceText) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="dash-progress-wrap">' +
+          '<div class="dash-progress-head">' +
+            '<span>Goal Progress</span>' +
+            '<span class="mono">' + escapeHtml(String(pct)) + '%</span>' +
+          '</div>' +
+          '<div class="dash-progress-track">' +
+            '<div class="dash-progress-fill' + (pct >= 100 ? ' goal-hit' : '') + '" style="width:' + pct + '%;"></div>' +
+          '</div>' +
+        '</div>' +
+        metaHtml +
+      '</div>';
+  }
+
+  function loadDashboard(silent, requestedName) {
+    if (!state.token) return Promise.resolve();
+    if (!state.dashboard && !silent) renderDashboardSkeleton();
+    var payload = {};
+    if (isManagerOrAdmin() && requestedName) {
+      payload.name = requestedName;
+    }
+    var caller = silent ? callApiQuiet : callApi;
+    return caller('getDashboard', payload).then(function (res) {
+      if (isAuthError(res)) { handleAuthFailure(res); return; }
+      if (!res || !res.ok) {
+        $('dashboard-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml((res && res.error) || 'Failed to load dashboard') + '</div>';
+        return;
+      }
+      state.dashboard = res;
+      if (isManagerOrAdmin() && res.selectedName) {
+        state.dashboardSelectedName = res.selectedName;
+      }
+      renderDashboard();
+    }).catch(function (err) {
+      if (err && err.isNetwork) {
+        renderOfflineCard($('dashboard-content'));
+        return;
+      }
+      if (!silent) {
+        $('dashboard-content').innerHTML = '<div class="card alert alert-danger">' + escapeHtml(err.message) + '</div>';
+      }
+    });
+  }
+
   function onAuthSuccess(res) {
     state.token = res.token;
     state.user = res.user;
+    state.dashboard = res.dashboard || null;
     localStorage.setItem(TOKEN_KEY, state.token);
     if (res.inventory) {
       applyInventoryBundle(res.inventory);
@@ -357,7 +522,25 @@
     $('account-name').textContent = state.user.name || 'Team Member';
     $('account-email').textContent = state.user.email || '';
     $('account-role-badge').textContent = state.user.role || '';
-    $('bottom-nav').classList.toggle('hidden', !isManagerOrAdmin());
+    configureNavForRole();
+
+    if (r === 'sales') {
+      setActiveNav('dashboard');
+      showView('view-dashboard');
+      if (state.dashboard) {
+        renderDashboard();
+      } else {
+        loadDashboard(false);
+      }
+      if (!skipFetch) {
+        loadInventory(true).then(function () { startRefreshLoop(); });
+      } else {
+        startRefreshLoop();
+      }
+      return;
+    }
+
+    setActiveNav('search');
     showView('view-search');
     if (skipFetch) {
       startRefreshLoop();
@@ -377,6 +560,8 @@
     state.lastUpdated = '';
     state.settings = null;
     state.vehicles = [];
+    state.dashboard = null;
+    state.dashboardSelectedName = '';
     localStorage.removeItem(TOKEN_KEY);
     initLoginScreen(reasonMsg);
   }
@@ -933,17 +1118,17 @@
         moneyInputs[j].addEventListener('blur', function () {
           this.value = fmtCommaInt(parseMoneyInput(this.value));
         });
-        moneyInputs[j].addEventListener('input', function () { scheduleEstimate(v.id); });
+        moneyInputs[j].addEventListener('input', function () { queueEstimate(v.id); });
       }
       var zEl = $('est-zurich');
       if (zEl) {
-        zEl.addEventListener('change', function () { scheduleEstimate(v.id); });
+        zEl.addEventListener('change', function () { queueEstimate(v.id); });
       }
       fetchEstimate(v.id);
     }
   }
 
-  function scheduleEstimate(vehicleId) {
+  function queueEstimate(vehicleId) {
     if (state.estDebounce) clearTimeout(state.estDebounce);
     state.estDebounce = setTimeout(function () { fetchEstimate(vehicleId); }, 600);
   }
@@ -1130,8 +1315,9 @@
         var deactBtn = (!isInactive && state.user && state.user.role === 'admin' && !isSelf)
           ? '<button type="button" class="btn btn-danger deactivate-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Deactivate</button>'
           : '';
+        var sbTag = u.scoreboard_name ? (' <span class="badge-pill">' + escapeHtml(u.scoreboard_name) + '</span>') : '';
         return '<div class="user-row">' +
-          '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
+          '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + sbTag + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
           '<div style="display:flex;gap:6px;flex-shrink:0;">' +
             '<button type="button" class="btn btn-secondary reset-pin-btn" style="min-height:40px;padding:6px 12px;font-size:13px;" data-email="' + escapeHtml(u.email) + '">Reset PIN</button>' +
             deactBtn +
@@ -1211,7 +1397,18 @@
   $('btn-close-account').addEventListener('click', closeAllSheets);
   $('sheet-backdrop').addEventListener('click', closeAllSheets);
   $('btn-logout').addEventListener('click', function () { logout(); });
-  $('btn-refresh').addEventListener('click', function () { loadInventory(false); });
+  $('btn-refresh').addEventListener('click', function () {
+    if (state.activeTab === 'dashboard') {
+      loadDashboard(false, isManagerOrAdmin() ? state.dashboardSelectedName : '');
+    } else {
+      loadInventory(false);
+    }
+  });
+  $('dashboard-person-picker').addEventListener('change', function () {
+    if (!isManagerOrAdmin()) return;
+    state.dashboardSelectedName = this.value;
+    loadDashboard(false, this.value);
+  });
   $('btn-retry-connection').addEventListener('click', function () {
     if (state.token) loadInventory(false);
     else setOfflineState(!navigator.onLine);
@@ -1296,10 +1493,11 @@
   var navBtns = $('bottom-nav').querySelectorAll('.nav-btn');
   for (var n = 0; n < navBtns.length; n++) {
     navBtns[n].addEventListener('click', function () {
-      for (var k = 0; k < navBtns.length; k++) navBtns[k].classList.remove('active');
-      this.classList.add('active');
       var tab = this.getAttribute('data-tab');
-      if (tab === 'search') { showView('view-search'); loadInventory(true); }
+      if (!isManagerOrAdmin() && tab !== 'dashboard' && tab !== 'search') return;
+      setActiveNav(tab);
+      if (tab === 'dashboard') { showView('view-dashboard'); loadDashboard(false, isManagerOrAdmin() ? state.dashboardSelectedName : ''); }
+      else if (tab === 'search') { showView('view-search'); loadInventory(true); }
       else if (tab === 'review') { showView('view-review'); loadNeedsReview(); }
       else if (tab === 'imports') { showView('view-imports'); loadImportsView(); }
       else if (tab === 'admin') { showView('view-admin'); loadAdminView(); }
@@ -1383,6 +1581,7 @@
         email: $('new-user-email').value,
         role: $('new-user-role').value,
         can_see_cost: $('new-user-cost').checked,
+        scoreboard_name: $('new-user-scoreboard').value.trim(),
         pin: $('new-user-pin').value
       }
     }).then(function (res) {
@@ -1392,6 +1591,7 @@
         showAlert(el, 'User saved', true);
         $('new-user-name').value = '';
         $('new-user-email').value = '';
+        $('new-user-scoreboard').value = '';
         $('new-user-pin').value = '';
         loadAdminView();
       }
@@ -1442,8 +1642,7 @@
   if (state.token) {
     $('top-bar').classList.remove('hidden');
     $('freshness-wrap').classList.remove('hidden');
-    showView('view-search');
-    renderSkeletonCards();
+    showView('');
     callApi('getInventory').then(function (res) {
       if (res && res.ok) {
         applyInventoryBundle(res);
@@ -1453,6 +1652,7 @@
       }
     }).catch(function (err) {
       if (err && err.isNetwork) {
+        showView('view-search');
         renderOfflineCard($('vehicle-list'));
       } else {
         logout();
