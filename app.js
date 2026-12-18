@@ -620,6 +620,8 @@
       }).join('');
 
       var ageLabel = v.age_days != null ? (v.age_days + ' ' + (Number(v.age_days) === 1 ? 'day' : 'days')) : 'Age N/A';
+      var displayMiles = (!isNew && v.odometer != null) ? v.odometer : v.miles;
+      var isCertified = !isNew && String(v.certified || '').trim().toLowerCase() === 'yes';
 
       html.push(
         '<div class="vehicle-card" data-id="' + escapeHtml(v.id) + '">' +
@@ -639,7 +641,8 @@
           '</div>' +
           '<div class="chip-row">' +
             '<span class="chip mono">Stock <strong>' + escapeHtml(v.stock_no || '—') + '</strong></span>' +
-            '<span class="chip mono">' + (v.miles != null ? Number(v.miles).toLocaleString() + ' mi' : 'Mi N/A') + '</span>' +
+            '<span class="chip mono">' + (displayMiles != null ? Number(displayMiles).toLocaleString() + ' mi' : 'Mi N/A') + '</span>' +
+            (isCertified ? '<span class="chip chip-certified">Certified</span>' : '') +
             renderColorChip(v.color) +
             '<span class="chip mono">' + ageLabel + '</span>' +
           '</div>' +
@@ -840,10 +843,14 @@
         '</div>';
     }
 
+    var isDetailCertified = !isNew && String(v.certified || '').trim().toLowerCase() === 'yes';
+    var detailMiles = (!isNew && v.odometer != null) ? v.odometer : v.miles;
+
     $('detail-content').innerHTML =
       '<div class="card">' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
           '<span class="badge-pill ' + (isNew ? 'badge-new' : 'badge-used') + '">' + (isNew ? 'New' : 'Used') + '</span>' +
+          (isDetailCertified ? '<span class="badge-pill badge-ok">Certified</span>' : '') +
           statusBadges +
         '</div>' +
         '<div class="hero-title">' + escapeHtml(mainTitle) + '</div>' +
@@ -854,7 +861,7 @@
           '<div class="kv-row"><span class="kv-key">' + iconSvg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10"/><path d="M7 12h6"/>') + '<span>VIN (tap to copy)</span></span><button id="btn-copy-vin" type="button" class="vin-copy-btn" data-vin="' + escapeHtml(v.vin) + '"><span>' + escapeHtml(v.vin) + '</span><span id="vin-copied-msg" class="copied-pill hidden">Copied</span></button></div>' +
           '<div class="kv-row"><span class="kv-key">' + iconSvg('<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>') + '<span>Color</span></span><span class="kv-val">' + (v.color ? renderColorChip(v.color) : '—') + '</span></div>' +
           '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>') + '<span>Body</span></span><span class="kv-val">' + escapeHtml(v.body || '—') + '</span></div>' +
-          '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>') + '<span>Miles</span></span><span class="kv-val mono">' + (v.miles != null ? Number(v.miles).toLocaleString() : '—') + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">' + iconSvg('<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>') + '<span>Miles</span></span><span class="kv-val mono">' + (detailMiles != null ? Number(detailMiles).toLocaleString() : '—') + '</span></div>' +
           '<div class="kv-row"><span class="kv-key">' + iconSvg('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>') + '<span>Age</span></span><span class="kv-val mono">' + (v.age_days != null ? v.age_days + ' days' : '—') + '</span></div>' +
         '</div>' +
       '</div>' +
@@ -995,7 +1002,8 @@
             return '<td>' + escapeHtml(c.label) + '</td>';
           }).join('');
         }
-        return '<tr><td>' + fmtMoney(r.down) + '</td>' + cellsHtml + '</tr>';
+        var ltvText = (r.ltv !== null && r.ltv !== undefined) ? ('LTV ' + r.ltv + '%') : (r.ltvLabel || 'LTV n/a');
+        return '<tr><td><div class="est-down-val">' + fmtMoney(r.down) + '</div><div class="est-ltv-sub">' + escapeHtml(ltvText) + '</div></td>' + cellsHtml + '</tr>';
       }).join('');
 
       wrap.innerHTML =
