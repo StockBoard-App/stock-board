@@ -1921,7 +1921,10 @@
     });
   }
 
+  var uploadInFlight = false;
   $('btn-upload-report').addEventListener('click', function () {
+    if (uploadInFlight) return;
+    var btn = $('btn-upload-report');
     var fileInput = $('upload-file-input');
     var statusEl = $('upload-status');
     if (!fileInput.files || !fileInput.files[0]) {
@@ -1929,7 +1932,15 @@
       return;
     }
     var file = fileInput.files[0];
+    var uploadId = 'up_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    uploadInFlight = true;
+    btn.disabled = true;
     var reader = new FileReader();
+    reader.onerror = function () {
+      uploadInFlight = false;
+      btn.disabled = false;
+      showAlert(statusEl, 'Could not read file', false);
+    };
     reader.onload = function () {
       var b64 = String(reader.result || '').split(',')[1] || '';
       showAlert(statusEl, 'Uploading ' + file.name + '...', true);
@@ -1937,18 +1948,26 @@
         payload: {
           fileName: file.name,
           mimeType: file.type,
-          base64Data: b64
+          base64Data: b64,
+          uploadId: uploadId
         }
       }).then(function (res) {
         if (isAuthError(res)) { handleAuthFailure(res); return; }
-        if (!res || !res.ok) showAlert(statusEl, (res && (res.error || res.reason)) || 'Import failed', false);
-        else {
+        if (!res || !res.ok) {
+          showAlert(statusEl, (res && (res.error || res.reason)) || 'Import failed', false);
+          loadImportsView();
+        } else {
           showAlert(statusEl, 'Imported ' + res.rows + ' rows (' + res.source + ')', true);
+          fileInput.value = '';
           loadImportsView();
           loadInventory(true);
         }
       }).catch(function (err) {
         showAlert(statusEl, err.message, false);
+        loadImportsView();
+      }).finally(function () {
+        uploadInFlight = false;
+        btn.disabled = false;
       });
     };
     reader.readAsDataURL(file);
