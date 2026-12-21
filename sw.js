@@ -1,4 +1,4 @@
-var SHELL_CACHE = 'live-inventory-shell-v9';
+var SHELL_CACHE = 'live-inventory-shell-v10';
 var SHELL_ASSETS = [
   './',
   './index.html',

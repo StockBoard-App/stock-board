@@ -499,6 +499,12 @@
     return (months[parseInt(m[2], 10) - 1] || m[2]) + ' ' + parseInt(m[3], 10);
   }
 
+  function fmtDealCountBadge(units) {
+    var rounded = Math.round((Number(units) || 0) * 100) / 100;
+    var label = Number.isInteger(rounded) ? String(rounded) : String(rounded);
+    return label + (rounded === 1 ? ' DEAL' : ' DEALS');
+  }
+
   function renderCommissionSection(comm, dealsList) {
     if (!comm || !comm.configured) {
       return '<div class="card comm-card">' +
@@ -571,11 +577,16 @@
         '</tr>';
       }).join('');
 
+      var dealUnits = (comm.units !== undefined && comm.units !== null)
+        ? Number(comm.units)
+        : dealsList.reduce(function (sum, item) { return sum + (Number(item && item.share) || 0); }, 0);
+      var dealCountLabel = comm.deal_count_label || fmtDealCountBadge(dealUnits);
+
       dealsHtml =
         '<div class="card comm-deals-card">' +
           '<div class="comm-head">' +
             '<h3 class="comm-title">' + dealsTitle + '</h3>' +
-            '<span class="badge-pill mono">' + dealsList.length + (dealsList.length === 1 ? ' deal' : ' deals') + '</span>' +
+            '<span class="badge-pill mono">' + escapeHtml(dealCountLabel) + '</span>' +
           '</div>' +
           '<div class="comm-deals-list">' + mobileRows + '</div>' +
           '<div class="comm-deals-wrap">' +
