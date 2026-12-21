@@ -428,7 +428,7 @@
       ? '<div class="dash-meta-row"><span>' + escapeHtml(wdLabel) + '</span><span class="mono">' + escapeHtml(asOfText) + '</span></div>'
       : '';
 
-    var commHtml = renderCommissionSection(data.commission, isMgr ? data.commissionDeals : null);
+    var commHtml = renderCommissionSection(data.commission, data.commissionDeals);
 
     if (!data.configured || !data.person) {
       container.innerHTML =
@@ -484,6 +484,21 @@
       commHtml;
   }
 
+  function fmtWholeDollar(n) {
+    var num = Math.round(Number(n) || 0);
+    if (num === 0) return '$0';
+    var abs = Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 0 });
+    return (num < 0 ? '-$' : '$') + abs;
+  }
+
+  function fmtShortDealDate(d) {
+    if (d && d.deal_date_label) return String(d.deal_date_label);
+    var m = String((d && d.deal_date) || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return String((d && d.deal_date) || '');
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return (months[parseInt(m[2], 10) - 1] || m[2]) + ' ' + parseInt(m[3], 10);
+  }
+
   function renderCommissionSection(comm, dealsList) {
     if (!comm || !comm.configured) {
       return '<div class="card comm-card">' +
@@ -522,13 +537,47 @@
       '</div>';
 
     var dealsHtml = '';
-    if (isManagerOrAdmin() && Array.isArray(dealsList) && dealsList.length > 0) {
+    if (Array.isArray(dealsList) && dealsList.length > 0) {
+      var dealsTitle = isManagerOrAdmin() ? 'Deals' : 'My Deals';
+      var mobileRows = dealsList.map(function (d) {
+        var shareText = (d.share === 1) ? '1.0' : (d.share === 0.5 ? '0.5' : Number(d.share).toFixed(2));
+        var grossVal = Number(d.gross) || 0;
+        var grossCls = grossVal < 0 ? 'mono comm-neg' : 'mono';
+        return '<div class="comm-deal-row">' +
+          '<div class="comm-deal-top">' +
+            '<span class="comm-deal-date mono">' + escapeHtml(fmtShortDealDate(d)) + '</span>' +
+            '<span class="comm-deal-stock mono"><strong>' + escapeHtml(d.stock_number || '') + '</strong></span>' +
+            '<span class="comm-deal-model">' + escapeHtml(d.model || '') + '</span>' +
+          '</div>' +
+          '<div class="comm-deal-bot">' +
+            '<span>Share <strong class="mono">' + escapeHtml(shareText) + '</strong></span>' +
+            '<span>Gross <strong class="' + grossCls + '">' + escapeHtml(fmtWholeDollar(grossVal)) + '</strong></span>' +
+            '<span class="comm-deal-comm">Comm <strong class="mono">' + escapeHtml(fmtWholeDollar(d.commission)) + '</strong></span>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      var tableRows = dealsList.map(function (d) {
+        var shareText = (d.share === 1) ? '1.0' : (d.share === 0.5 ? '0.5' : Number(d.share).toFixed(2));
+        var grossVal = Number(d.gross) || 0;
+        var grossCls = grossVal < 0 ? ' class="num comm-neg"' : ' class="num"';
+        return '<tr>' +
+          '<td class="mono">' + escapeHtml(fmtShortDealDate(d)) + '</td>' +
+          '<td class="mono"><strong>' + escapeHtml(d.stock_number || '') + '</strong></td>' +
+          '<td>' + escapeHtml(d.model || '') + '</td>' +
+          '<td class="num">' + escapeHtml(shareText) + '</td>' +
+          '<td' + grossCls + '>' + escapeHtml(fmtWholeDollar(grossVal)) + '</td>' +
+          '<td class="num"><strong>' + escapeHtml(fmtWholeDollar(d.commission)) + '</strong></td>' +
+        '</tr>';
+      }).join('');
+
       dealsHtml =
         '<div class="card comm-deals-card">' +
           '<div class="comm-head">' +
-            '<h3 class="comm-title">Deals (Manager only)</h3>' +
-            '<span class="badge-pill mono">' + dealsList.length + ' rows</span>' +
+            '<h3 class="comm-title">' + dealsTitle + '</h3>' +
+            '<span class="badge-pill mono">' + dealsList.length + (dealsList.length === 1 ? ' deal' : ' deals') + '</span>' +
           '</div>' +
+          '<div class="comm-deals-list">' + mobileRows + '</div>' +
           '<div class="comm-deals-wrap">' +
             '<table class="comm-deals-table">' +
               '<thead><tr>' +
@@ -538,20 +587,7 @@
                 '<th class="num">Share</th>' +
                 '<th class="num">Gross</th>' +
                 '<th class="num">Comm</th>' +
-              '</tr></thead><tbody>' +
-              dealsList.map(function (d) {
-                var shareText = (d.share === 1) ? '1.0' : (d.share === 0.5 ? '0.5' : Number(d.share).toFixed(2));
-                var grossCls = Number(d.gross) < 0 ? ' class="num comm-neg"' : ' class="num"';
-                return '<tr>' +
-                  '<td class="mono">' + escapeHtml(d.deal_date || '') + '</td>' +
-                  '<td class="mono"><strong>' + escapeHtml(d.stock_number || '') + '</strong></td>' +
-                  '<td>' + escapeHtml(d.model || '') + '</td>' +
-                  '<td class="num">' + escapeHtml(shareText) + '</td>' +
-                  '<td' + grossCls + '>' + escapeHtml(fmtMoneyCents(d.gross)) + '</td>' +
-                  '<td class="num"><strong>' + escapeHtml(fmtMoneyCents(d.commission)) + '</strong></td>' +
-                '</tr>';
-              }).join('') +
-              '</tbody>' +
+              '</tr></thead><tbody>' + tableRows + '</tbody>' +
             '</table>' +
           '</div>' +
         '</div>';
