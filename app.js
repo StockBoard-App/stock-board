@@ -82,9 +82,13 @@
     teamDashboard: null,
     dashboardMode: 'team',
     dashboardSelectedName: '',
-    activeTab: 'search',
+    activeTab: 'dashboard',
     adminUsers: [],
-    offline: !navigator.onLine
+    offline: !navigator.onLine,
+    navHistoryDepth: 0,
+    currentNav: null,
+    openSheetId: null,
+    isPoppingState: false
   };
 
   function saveFilters() {
@@ -225,18 +229,137 @@
     }
   }
 
-  function closeAllSheets() {
+  function navKey(nav) {
+    if (!nav) return '';
+    return JSON.stringify({
+      v: nav.view || '',
+      t: nav.tab || '',
+      dm: nav.dashboardMode || '',
+      pn: nav.personName || '',
+      vid: nav.vehicleId || '',
+      sh: nav.sheet || ''
+    });
+  }
+
+  function recordNav(nav, replace) {
+    if (!window.history || !window.history.pushState) return;
+    var entry = {
+      view: (nav && nav.view) || '',
+      tab: (nav && nav.tab) || '',
+      dashboardMode: (nav && nav.dashboardMode) || '',
+      personName: (nav && nav.personName) || '',
+      vehicleId: (nav && nav.vehicleId) || '',
+      sheet: (nav && nav.sheet) || ''
+    };
+    if (replace || state.isPoppingState) {
+      try { window.history.replaceState(entry, ''); } catch (e) {}
+      state.currentNav = entry;
+      return;
+    }
+    if (state.currentNav && navKey(state.currentNav) === navKey(entry)) {
+      return;
+    }
+    try {
+      window.history.pushState(entry, '');
+      state.navHistoryDepth++;
+    } catch (e) {}
+    state.currentNav = entry;
+  }
+
+  function hideSheetsDom() {
     $('sheet-backdrop').classList.add('hidden');
     $('sheet-account').classList.add('hidden');
     $('sheet-sort').classList.add('hidden');
     $('sheet-confirm-sold').classList.add('hidden');
     $('sheet-edit-user').classList.add('hidden');
+    state.openSheetId = null;
+  }
+
+  function showSheetDom(sheetId) {
+    hideSheetsDom();
+    if (!sheetId || !$(sheetId)) return;
+    $('sheet-backdrop').classList.remove('hidden');
+    $(sheetId).classList.remove('hidden');
+    state.openSheetId = sheetId;
+  }
+
+  function closeAllSheets(fromPopstate) {
+    var hadSheet = Boolean(state.openSheetId);
+    hideSheetsDom();
+    if (fromPopstate !== true && hadSheet && !state.isPoppingState && state.navHistoryDepth > 0 && window.history && window.history.back) {
+      window.history.back();
+    }
   }
 
   function openSheet(sheetId) {
-    closeAllSheets();
-    $('sheet-backdrop').classList.remove('hidden');
-    $(sheetId).classList.remove('hidden');
+    showSheetDom(sheetId);
+    if (!state.isPoppingState && state.currentNav) {
+      recordNav(Object.assign({}, state.currentNav, { sheet: sheetId }), false);
+    }
+  }
+
+  function restoreNavState(nav) {
+    if (!state.token) {
+      initLoginScreen();
+      return;
+    }
+    if (!nav || !nav.view || nav.view === 'login') {
+      return;
+    }
+    state.navHistoryDepth = Math.max(0, state.navHistoryDepth - 1);
+    var prev = state.currentNav || {};
+    var samePage = (
+      prev.view === nav.view &&
+      prev.tab === nav.tab &&
+      prev.dashboardMode === nav.dashboardMode &&
+      prev.personName === nav.personName &&
+      prev.vehicleId === nav.vehicleId
+    );
+    state.isPoppingState = true;
+    try {
+      if (nav.sheet) showSheetDom(nav.sheet);
+      else hideSheetsDom();
+      state.currentNav = nav;
+      if (samePage) return;
+
+      if (nav.view === 'view-dashboard') {
+        setActiveNav('dashboard');
+        showView('view-dashboard');
+        if (isManagerOrAdmin() && nav.dashboardMode === 'team') {
+          state.dashboardMode = 'team';
+          if (state.teamDashboard) renderTeamDashboard();
+          else loadTeamDashboard(false);
+        } else {
+          state.dashboardMode = 'person';
+          state.dashboardSelectedName = nav.personName || '';
+          if (state.dashboard && (!isManagerOrAdmin() || state.dashboard.selectedName === nav.personName)) {
+            renderDashboard();
+          } else {
+            loadDashboard(false, isManagerOrAdmin() ? nav.personName : '');
+          }
+        }
+      } else if (nav.view === 'view-search') {
+        setActiveNav('search');
+        showView('view-search');
+      } else if (nav.view === 'view-detail' && nav.vehicleId) {
+        setActiveNav(nav.tab || 'search');
+        openVehicleDetail(nav.vehicleId, true);
+      } else if (nav.view === 'view-review' && isManagerOrAdmin()) {
+        setActiveNav('review');
+        showView('view-review');
+        loadNeedsReview();
+      } else if (nav.view === 'view-imports' && isManagerOrAdmin()) {
+        setActiveNav('imports');
+        showView('view-imports');
+        loadImportsView();
+      } else if (nav.view === 'view-admin' && isManagerOrAdmin()) {
+        setActiveNav('admin');
+        showView('view-admin');
+        loadAdminView();
+      }
+    } finally {
+      state.isPoppingState = false;
+    }
   }
 
   function renderFreshness() {
@@ -307,7 +430,7 @@
   }
 
   function initLoginScreen(reasonMsg) {
-    closeAllSheets();
+    hideSheetsDom();
     showView('view-login');
     $('app').classList.remove('has-nav');
     $('top-bar').classList.add('hidden');
@@ -622,6 +745,7 @@
     if (!isManagerOrAdmin()) return;
     state.dashboardMode = 'person';
     state.dashboardSelectedName = personName;
+    recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: 'person', personName: personName }, false);
     loadDashboard(false, personName);
   }
 
@@ -819,6 +943,7 @@
     state.token = res.token;
     state.user = res.user;
     state.dashboard = res.dashboard || null;
+    state.teamDashboard = res.teamDashboard || null;
     localStorage.setItem(TOKEN_KEY, state.token);
     if (res.inventory) {
       applyInventoryBundle(res.inventory);
@@ -839,36 +964,36 @@
     $('account-role-badge').textContent = state.user.role || '';
     configureNavForRole();
 
-    if (r === 'sales') {
-      setActiveNav('dashboard');
-      showView('view-dashboard');
+    var isMgr = isManagerOrAdmin();
+    state.navHistoryDepth = 0;
+    setActiveNav('dashboard');
+    showView('view-dashboard');
+    if (isMgr) {
+      state.dashboardMode = 'team';
+      recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: 'team' }, true);
+      if (state.teamDashboard) {
+        renderTeamDashboard();
+      } else {
+        loadTeamDashboard(false);
+      }
+    } else {
+      state.dashboardMode = 'person';
+      recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: 'person' }, true);
       if (state.dashboard) {
         renderDashboard();
       } else {
         loadDashboard(false);
       }
-      if (!skipFetch) {
-        loadInventory(true).then(function () { startRefreshLoop(); });
-      } else {
-        startRefreshLoop();
-      }
-      return;
     }
-
-    setActiveNav('search');
-    showView('view-search');
-    if (skipFetch) {
+    if (!skipFetch) {
+      loadInventory(true).then(function () { startRefreshLoop(); });
+    } else {
       startRefreshLoop();
-      return;
     }
-    renderSkeletonCards();
-    loadInventory(false).then(function () {
-      startRefreshLoop();
-    });
   }
 
   function logout(reasonMsg) {
-    closeAllSheets();
+    hideSheetsDom();
     state.token = '';
     state.user = null;
     state.freshness = null;
@@ -879,6 +1004,13 @@
     state.teamDashboard = null;
     state.dashboardMode = 'team';
     state.dashboardSelectedName = '';
+    state.navHistoryDepth = 0;
+    state.currentNav = { view: 'login' };
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({ view: 'login' }, '');
+      }
+    } catch (e) {}
     localStorage.removeItem(TOKEN_KEY);
     initLoginScreen(reasonMsg);
   }
@@ -1179,10 +1311,13 @@
     }).join('') + '</div>';
   }
 
-  function openVehicleDetail(id) {
+  function openVehicleDetail(id, fromPopstate) {
     state.currentVehicleId = id;
     state.historyExpanded = false;
     state.cachedHistory = [];
+    if (!fromPopstate) {
+      recordNav({ view: 'view-detail', tab: state.activeTab || 'search', vehicleId: id }, false);
+    }
     showView('view-detail');
     window.scrollTo(0, 0);
     var localVehicle = findLocalVehicle(id);
@@ -1854,7 +1989,12 @@
   });
   $('btn-dash-back-team').addEventListener('click', function () {
     if (!isManagerOrAdmin()) return;
+    if (state.navHistoryDepth > 0 && state.currentNav && state.currentNav.dashboardMode === 'person') {
+      window.history.back();
+      return;
+    }
     state.dashboardMode = 'team';
+    recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: 'team' }, true);
     if (state.teamDashboard) renderTeamDashboard();
     else loadTeamDashboard(false);
   });
@@ -1862,6 +2002,7 @@
     if (!isManagerOrAdmin()) return;
     state.dashboardMode = 'person';
     state.dashboardSelectedName = this.value;
+    recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: 'person', personName: this.value }, false);
     loadDashboard(false, this.value);
   });
   $('new-user-role').addEventListener('change', syncNewUserRoleOptions);
@@ -1869,7 +2010,15 @@
     if (state.token) loadInventory(false);
     else setOfflineState(!navigator.onLine);
   });
-  $('btn-back-search').addEventListener('click', function () { showView('view-search'); });
+  $('btn-back-search').addEventListener('click', function () {
+    if (state.navHistoryDepth > 0 && window.history && window.history.back) {
+      window.history.back();
+      return;
+    }
+    setActiveNav('search');
+    showView('view-search');
+    recordNav({ view: 'view-search', tab: 'search' }, true);
+  });
 
   $('btn-open-sort').addEventListener('click', function () { openSheet('sheet-sort'); });
   var sortOptBtns = $('sort-options-list').querySelectorAll('.sort-opt');
@@ -1953,6 +2102,8 @@
       if (!isManagerOrAdmin() && tab !== 'dashboard' && tab !== 'search') return;
       setActiveNav(tab);
       if (tab === 'dashboard') {
+        var mode = isManagerOrAdmin() ? 'team' : 'person';
+        recordNav({ view: 'view-dashboard', tab: 'dashboard', dashboardMode: mode }, false);
         showView('view-dashboard');
         if (isManagerOrAdmin()) {
           state.dashboardMode = 'team';
@@ -1961,10 +2112,26 @@
           loadDashboard(false, '');
         }
       }
-      else if (tab === 'search') { showView('view-search'); loadInventory(true); }
-      else if (tab === 'review') { showView('view-review'); loadNeedsReview(); }
-      else if (tab === 'imports') { showView('view-imports'); loadImportsView(); }
-      else if (tab === 'admin') { showView('view-admin'); loadAdminView(); }
+      else if (tab === 'search') {
+        recordNav({ view: 'view-search', tab: 'search' }, false);
+        showView('view-search');
+        loadInventory(true);
+      }
+      else if (tab === 'review') {
+        recordNav({ view: 'view-review', tab: 'review' }, false);
+        showView('view-review');
+        loadNeedsReview();
+      }
+      else if (tab === 'imports') {
+        recordNav({ view: 'view-imports', tab: 'imports' }, false);
+        showView('view-imports');
+        loadImportsView();
+      }
+      else if (tab === 'admin') {
+        recordNav({ view: 'view-admin', tab: 'admin' }, false);
+        showView('view-admin');
+        loadAdminView();
+      }
     });
   }
 
@@ -2147,17 +2314,28 @@
     setOfflineState(true);
   });
 
+  window.addEventListener('popstate', function (ev) {
+    restoreNavState(ev.state);
+  });
+
   if ('serviceWorker' in navigator) {
     var swRefreshing = false;
+    var swReg = null;
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (swRefreshing) return;
       swRefreshing = true;
       window.location.reload();
     });
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register('./sw.js').then(function (reg) {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
+        swReg = reg;
         if (reg && typeof reg.update === 'function') reg.update().catch(function () {});
       }).catch(function () {});
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && swReg && typeof swReg.update === 'function') {
+        swReg.update().catch(function () {});
+      }
     });
   }
 

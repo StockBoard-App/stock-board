@@ -1,11 +1,11 @@
-var SHELL_CACHE = 'live-inventory-shell-v10';
+var SHELL_CACHE = 'live-inventory-shell-v11';
 var SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './config.js',
-  './color-lookup.js',
-  './app.js',
+  './styles.css?v=11',
+  './config.js?v=11',
+  './color-lookup.js?v=11',
+  './app.js?v=11',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -14,7 +14,14 @@ var SHELL_ASSETS = [
 self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(SHELL_CACHE).then(function (cache) {
-      return cache.addAll(SHELL_ASSETS);
+      return Promise.all(
+        SHELL_ASSETS.map(function (url) {
+          return fetch(new Request(url, { cache: 'reload' })).then(function (resp) {
+            if (!resp.ok) throw new Error('Failed to fetch ' + url);
+            return cache.put(url, resp);
+          });
+        })
+      );
     }).then(function () {
       return self.skipWaiting();
     })
@@ -63,9 +70,9 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // Network-first for app shell so phone updates arrive immediately; fall back to cache offline
+  // Network-first bypassing HTTP disk cache so phone updates arrive immediately; fall back to cache offline
   event.respondWith(
-    fetch(req).then(function (resp) {
+    fetch(new Request(req, { cache: 'no-cache' })).then(function (resp) {
       if (resp && resp.ok) {
         var copy = resp.clone();
         caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy); });
