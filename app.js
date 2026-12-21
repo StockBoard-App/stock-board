@@ -428,13 +428,16 @@
       ? '<div class="dash-meta-row"><span>' + escapeHtml(wdLabel) + '</span><span class="mono">' + escapeHtml(asOfText) + '</span></div>'
       : '';
 
+    var commHtml = renderCommissionSection(data.commission, isMgr ? data.commissionDeals : null);
+
     if (!data.configured || !data.person) {
       container.innerHTML =
         '<div class="card dash-empty-card">' +
           '<div class="dash-empty-title">' + escapeHtml(data.message || 'Scoreboard not set up for you yet') + '</div>' +
           '<div class="muted small-text" style="margin-top:6px;">Ask a manager to check your scoreboard name.</div>' +
           metaHtml +
-        '</div>';
+        '</div>' +
+        commHtml;
       return;
     }
 
@@ -477,7 +480,83 @@
           '</div>' +
         '</div>' +
         metaHtml +
+      '</div>' +
+      commHtml;
+  }
+
+  function renderCommissionSection(comm, dealsList) {
+    if (!comm || !comm.configured) {
+      return '<div class="card comm-card">' +
+        '<div class="comm-head"><h3 class="comm-title">Commission</h3></div>' +
+        '<div class="muted small-text">Commission tracking is not linked yet.</div>' +
       '</div>';
+    }
+    var earnedText = fmtMoney(comm.earned || 0);
+    var tierText = (comm.tier_pct !== null && comm.tier_pct !== undefined) ? (comm.tier_pct + '%') : '—';
+    var paceText = comm.pace_display || 'No deals yet';
+    var asOfText = comm.as_of_label ? ('As of ' + comm.as_of_label) : '';
+
+    var cardHtml =
+      '<div class="card comm-card">' +
+        '<div class="comm-head">' +
+          '<h3 class="comm-title">Commission</h3>' +
+          (asOfText ? '<span class="comm-as-of">' + escapeHtml(asOfText) + '</span>' : '') +
+        '</div>' +
+        '<div class="dash-metrics-grid">' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Earned so far</div>' +
+            '<div class="dash-metric-val">' + escapeHtml(earnedText) + '</div>' +
+          '</div>' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Current tier</div>' +
+            '<div class="dash-metric-val">' + escapeHtml(tierText) + '</div>' +
+          '</div>' +
+          '<div class="dash-metric-box">' +
+            '<div class="stat-label">Pace est.</div>' +
+            '<div class="dash-metric-val" style="font-size:16px;">' + escapeHtml(paceText) + '</div>' +
+            '<div class="dash-metric-sub">if you keep this pace</div>' +
+          '</div>' +
+        '</div>' +
+        (comm.next_tier_line ? '<div class="comm-next-line">' + escapeHtml(comm.next_tier_line) + '</div>' : '') +
+        (comm.encouragement ? '<div class="comm-encourage">' + escapeHtml(comm.encouragement) + '</div>' : '') +
+      '</div>';
+
+    var dealsHtml = '';
+    if (isManagerOrAdmin() && Array.isArray(dealsList) && dealsList.length > 0) {
+      dealsHtml =
+        '<div class="card comm-deals-card">' +
+          '<div class="comm-head">' +
+            '<h3 class="comm-title">Deals (Manager only)</h3>' +
+            '<span class="badge-pill mono">' + dealsList.length + ' rows</span>' +
+          '</div>' +
+          '<div class="comm-deals-wrap">' +
+            '<table class="comm-deals-table">' +
+              '<thead><tr>' +
+                '<th>Date</th>' +
+                '<th>Stock #</th>' +
+                '<th>Model</th>' +
+                '<th class="num">Share</th>' +
+                '<th class="num">Gross</th>' +
+                '<th class="num">Comm</th>' +
+              '</tr></thead><tbody>' +
+              dealsList.map(function (d) {
+                var shareText = (d.share === 1) ? '1.0' : (d.share === 0.5 ? '0.5' : Number(d.share).toFixed(2));
+                var grossCls = Number(d.gross) < 0 ? ' class="num comm-neg"' : ' class="num"';
+                return '<tr>' +
+                  '<td class="mono">' + escapeHtml(d.deal_date || '') + '</td>' +
+                  '<td class="mono"><strong>' + escapeHtml(d.stock_number || '') + '</strong></td>' +
+                  '<td>' + escapeHtml(d.model || '') + '</td>' +
+                  '<td class="num">' + escapeHtml(shareText) + '</td>' +
+                  '<td' + grossCls + '>' + escapeHtml(fmtMoneyCents(d.gross)) + '</td>' +
+                  '<td class="num"><strong>' + escapeHtml(fmtMoneyCents(d.commission)) + '</strong></td>' +
+                '</tr>';
+              }).join('') +
+              '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>';
+    }
+    return cardHtml + dealsHtml;
   }
 
   function renderTeamDashboardSkeleton() {
@@ -530,16 +609,30 @@
       '</div>';
 
     var team = Array.isArray(data.team) ? data.team : [];
+    var ct = data.commissionTotals || {};
+    var commTotalStrip = ct.has_data
+      ? '<div class="team-comm-total-strip">' +
+          '<span><strong>Commission Total</strong>' + (ct.as_of_label ? ' <span class="muted small-text">(as of ' + escapeHtml(ct.as_of_label) + ')</span>' : '') + '</span>' +
+          '<span class="mono"><strong>' + escapeHtml(fmtMoney(ct.earned)) + '</strong> • Pace <strong>' + escapeHtml(fmtMoney(ct.pace_commission)) + '</strong></span>' +
+        '</div>'
+      : '';
     var cardsHtml = '';
     var tableHtml = '';
 
     if (team.length === 0) {
       cardsHtml = '<div class="card muted">No team entries found on scoreboard.</div>';
     } else {
-      cardsHtml = '<div class="team-cards">' + team.map(function (p) {
+      cardsHtml = commTotalStrip + '<div class="team-cards">' + team.map(function (p) {
         var pct = Math.min(100, Math.max(0, Number(p.progress_pct) || 0));
         var paceNum = Number(p.pace);
         var paceText = (p.pace !== null && p.pace !== undefined && !isNaN(paceNum)) ? paceNum.toFixed(1) : '—';
+        var commRow = p.comm_linked
+          ? '<div class="team-comm-row">' +
+              '<span>Earned: <strong class="mono">' + escapeHtml(fmtMoney(p.earned)) + '</strong></span>' +
+              '<span>Tier: <strong class="mono">' + escapeHtml(String(p.tier_pct) + '%') + '</strong></span>' +
+              '<span style="margin-left:auto;">Pace: <strong class="mono">' + escapeHtml(p.pace_display || '—') + '</strong></span>' +
+            '</div>'
+          : '';
         return '<button type="button" class="team-person-card" data-person-name="' + escapeHtml(p.name) + '">' +
           '<div class="team-person-top">' +
             '<span class="team-person-name">' + escapeHtml(p.name) + '</span>' +
@@ -553,8 +646,23 @@
             '<span>Pace: <strong class="mono">' + escapeHtml(paceText) + '</strong></span>' +
             '<span class="mono" style="margin-left:auto;">' + escapeHtml(String(pct)) + '%</span>' +
           '</div>' +
+          commRow +
         '</button>';
       }).join('') + '</div>';
+
+      var footerRow = ct.has_data
+        ? '<tfoot><tr>' +
+            '<td>Store Total</td>' +
+            '<td class="num">' + escapeHtml(fmtDashNum(ct.units)) + '</td>' +
+            '<td class="num">—</td>' +
+            '<td></td>' +
+            '<td class="num">—</td>' +
+            '<td class="num">—</td>' +
+            '<td class="num">' + escapeHtml(fmtMoney(ct.earned)) + '</td>' +
+            '<td class="num">—</td>' +
+            '<td class="num">' + escapeHtml(fmtMoney(ct.pace_commission)) + '</td>' +
+          '</tr></tfoot>'
+        : '';
 
       tableHtml = '<div class="team-table-wrap"><table class="team-table">' +
         '<thead><tr>' +
@@ -564,11 +672,17 @@
           '<th>Progress</th>' +
           '<th class="num">Variance</th>' +
           '<th class="num">Pace</th>' +
+          '<th class="num">Earned</th>' +
+          '<th class="num">Tier</th>' +
+          '<th class="num">Pace $</th>' +
         '</tr></thead><tbody>' +
         team.map(function (p) {
           var pct = Math.min(100, Math.max(0, Number(p.progress_pct) || 0));
           var paceNum = Number(p.pace);
           var paceText = (p.pace !== null && p.pace !== undefined && !isNaN(paceNum)) ? paceNum.toFixed(1) : '—';
+          var earnedCell = p.comm_linked ? fmtMoney(p.earned) : '—';
+          var tierCell = p.comm_linked ? (p.tier_pct + '%') : '—';
+          var paceCommCell = p.comm_linked ? (p.pace_display || '—') : '—';
           return '<tr data-person-name="' + escapeHtml(p.name) + '">' +
             '<td class="team-row-name">' + escapeHtml(p.name) + '</td>' +
             '<td class="num">' + escapeHtml(fmtDashNum(p.units_sold)) + '</td>' +
@@ -576,9 +690,12 @@
             '<td><div class="team-table-prog"><div class="dash-progress-track"><div class="dash-progress-fill' + (pct >= 100 ? ' goal-hit' : '') + '" style="width:' + pct + '%;"></div></div><span class="mono small-text">' + escapeHtml(String(pct)) + '%</span></div></td>' +
             '<td class="num">' + escapeHtml(fmtDashNum(p.variance)) + '</td>' +
             '<td class="num">' + escapeHtml(paceText) + '</td>' +
+            '<td class="num">' + escapeHtml(earnedCell) + '</td>' +
+            '<td class="num">' + escapeHtml(tierCell) + '</td>' +
+            '<td class="num">' + escapeHtml(paceCommCell) + '</td>' +
           '</tr>';
         }).join('') +
-      '</tbody></table></div>';
+      '</tbody>' + footerRow + '</table></div>';
     }
 
     var wdLabel = (data.workdays && data.workdays.label) ? data.workdays.label : '';
@@ -1485,6 +1602,7 @@
     $('edit-user-email').value = user.email || '';
     $('edit-user-role').value = user.role || 'sales';
     $('edit-user-scoreboard').value = user.scoreboard_name || '';
+    $('edit-user-dms-num').value = user.dms_salesperson_number || '';
     $('edit-user-cost').checked = Boolean(user.can_see_cost);
     $('edit-user-active').checked = user.active !== false;
     $('edit-user-error').classList.add('hidden');
@@ -1502,13 +1620,15 @@
   }
 
   function loadAdminView() {
+    var isAdmin = Boolean(state.user && state.user.role === 'admin');
     callApi('getSettings').then(function (res) {
       if (isAuthError(res)) { handleAuthFailure(res); return; }
       if (!res || !res.ok) return;
       $('settings-editor').innerHTML = (res.settings || []).map(function (s) {
+        var locked = Boolean(s.admin_only) && !isAdmin;
         return '<div class="setting-row">' +
-          '<div class="spec-label" style="margin-bottom:4px;">' + escapeHtml(s.key) + ' — ' + escapeHtml(s.description) + '</div>' +
-          '<input class="input setting-input" data-key="' + escapeHtml(s.key) + '" value="' + escapeHtml(s.value) + '">' +
+          '<div class="spec-label" style="margin-bottom:4px;">' + escapeHtml(s.key) + (s.admin_only ? ' <span class="badge-pill">Admin only</span>' : '') + ' — ' + escapeHtml(s.description) + '</div>' +
+          '<input class="input setting-input" data-key="' + escapeHtml(s.key) + '" value="' + escapeHtml(s.value) + '"' + (locked ? ' disabled' : '') + '>' +
         '</div>';
       }).join('');
     }).catch(function () {});
@@ -1542,8 +1662,9 @@
           ? '<button type="button" class="btn btn-danger delete-user-btn" style="min-height:40px;padding:6px 10px;font-size:13px;" data-email="' + escapeHtml(u.email) + '" data-name="' + escapeHtml(u.name || u.email) + '">Delete</button>'
           : '';
         var sbTag = u.scoreboard_name ? (' <span class="badge-pill">' + escapeHtml(u.scoreboard_name) + '</span>') : '';
+        var dmsTag = u.dms_salesperson_number ? (' <span class="badge-pill mono">#' + escapeHtml(u.dms_salesperson_number) + '</span>') : '';
         return '<div class="user-row">' +
-          '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + sbTag + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
+          '<div><b>' + escapeHtml(u.name) + '</b> <span class="badge-pill">' + escapeHtml(u.role) + '</span>' + sbTag + dmsTag + (isInactive ? ' <span class="badge-pill badge-danger">Inactive</span>' : '') + '<div class="muted small-text">' + escapeHtml(u.email) + (u.locked_until ? ' • LOCKED' : '') + '</div></div>' +
           (allowed ? '<div class="user-actions">' + editBtn + resetBtn + stateBtn + delBtn + '</div>' : '') +
         '</div>';
       }).join('');
@@ -1854,6 +1975,7 @@
     var inputs = $('settings-editor').querySelectorAll('.setting-input');
     var updates = [];
     for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].disabled) continue;
       updates.push({ key: inputs[i].getAttribute('data-key'), value: inputs[i].value });
     }
     callApi('updateSettings', { updates: updates }).then(function (res) {
@@ -1878,6 +2000,7 @@
         role: $('new-user-role').value,
         can_see_cost: $('new-user-cost').checked,
         scoreboard_name: $('new-user-scoreboard').value.trim(),
+        dms_salesperson_number: $('new-user-dms-num').value.trim(),
         pin: $('new-user-pin').value
       }
     }).then(function (res) {
@@ -1888,6 +2011,7 @@
         $('new-user-name').value = '';
         $('new-user-email').value = '';
         $('new-user-scoreboard').value = '';
+        $('new-user-dms-num').value = '';
         $('new-user-pin').value = '';
         loadAdminView();
       }
@@ -1909,6 +2033,7 @@
         email: $('edit-user-email').value,
         role: $('edit-user-role').value,
         scoreboard_name: $('edit-user-scoreboard').value.trim(),
+        dms_salesperson_number: $('edit-user-dms-num').value.trim(),
         can_see_cost: $('edit-user-cost').checked,
         active: $('edit-user-active').checked
       }
@@ -1957,8 +2082,16 @@
   });
 
   if ('serviceWorker' in navigator) {
+    var swRefreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (swRefreshing) return;
+      swRefreshing = true;
+      window.location.reload();
+    });
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register('./sw.js').catch(function () {});
+      navigator.serviceWorker.register('./sw.js').then(function (reg) {
+        if (reg && typeof reg.update === 'function') reg.update().catch(function () {});
+      }).catch(function () {});
     });
   }
 

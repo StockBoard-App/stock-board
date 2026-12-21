@@ -1,4 +1,4 @@
-var SHELL_CACHE = 'live-inventory-shell-v6';
+var SHELL_CACHE = 'live-inventory-shell-v7';
 var SHELL_ASSETS = [
   './',
   './index.html',
@@ -63,16 +63,16 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
+  // Network-first for app shell so phone updates arrive immediately; fall back to cache offline
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(function (cached) {
-      if (cached) return cached;
-      return fetch(req).then(function (resp) {
-        if (resp && resp.ok) {
-          var copy = resp.clone();
-          caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy); });
-        }
-        return resp;
-      });
+    fetch(req).then(function (resp) {
+      if (resp && resp.ok) {
+        var copy = resp.clone();
+        caches.open(SHELL_CACHE).then(function (cache) { cache.put(req, copy); });
+      }
+      return resp;
+    }).catch(function () {
+      return caches.match(req, { ignoreSearch: true });
     })
   );
 });
